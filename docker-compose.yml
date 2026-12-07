@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: auth-go-postgres
+    environment:
+      POSTGRES_USER: auth
+      POSTGRES_PASSWORD: auth
+      POSTGRES_DB: auth_go
+    ports:
+      - "5432:5432"
+    volumes:
+      - auth_go_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U auth -d auth_go"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  auth_go_pgdata:
