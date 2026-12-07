@@ -12,6 +12,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -43,7 +44,7 @@ func (m *memoryRepo) Migrate(_ context.Context) error {
 	return nil
 }
 
-func (m *memoryRepo) CreateUser(_ context.Context, email string, username *string, passwordHash string) (*userRecord, error) {
+func (m *memoryRepo) CreateUser(_ context.Context, email string, username *string, passwordHash, role string) (*userRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -65,12 +66,15 @@ func (m *memoryRepo) CreateUser(_ context.Context, email string, username *strin
 		unameCopy = &v
 	}
 	rec := &userRecord{
-		ID:           fmt.Sprintf("user-%d", m.seq),
-		Username:     unameCopy,
-		Email:        email,
-		PasswordHash: &hashCopy,
-		CreatedAt:    now,
-		UpdatedAt:    now,
+		ID:             fmt.Sprintf("user-%d", m.seq),
+		Username:       unameCopy,
+		Email:          email,
+		EmailVerified:  false,
+		Role:           role,
+		PasswordHash:   &hashCopy,
+		SessionVersion: 1,
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 	m.users[rec.ID] = rec
 	return cloneRecord(rec), nil
@@ -121,6 +125,19 @@ func (m *memoryRepo) SetUsername(_ context.Context, userID, username string) (*u
 	return cloneRecord(u), nil
 }
 
+func (m *memoryRepo) SetRole(_ context.Context, userID, role string) (*userRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	u, ok := m.users[userID]
+	if !ok {
+		return nil, ErrUserNotFound
+	}
+	u.Role = role
+	u.UpdatedAt = time.Now().UTC()
+	return cloneRecord(u), nil
+}
+
 func (m *memoryRepo) SetPasswordHash(_ context.Context, userID, passwordHash string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -131,11 +148,12 @@ func (m *memoryRepo) SetPasswordHash(_ context.Context, userID, passwordHash str
 	}
 	h := passwordHash
 	u.PasswordHash = &h
+	u.SessionVersion++
 	u.UpdatedAt = time.Now().UTC()
 	return nil
 }
 
-func (m *memoryRepo) FindOrCreateOAuthUser(_ context.Context, provider, providerUserID, email string) (*userRecord, bool, error) {
+func (m *memoryRepo) FindOrCreateOAuthUser(_ context.Context, provider, providerUserID, email, defaultRole string) (*userRecord, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -146,6 +164,9 @@ func (m *memoryRepo) FindOrCreateOAuthUser(_ context.Context, provider, provider
 
 	for _, u := range m.users {
 		if strings.EqualFold(u.Email, email) {
+			if !u.EmailVerified {
+				return nil, false, ErrAccountLinkBlocked
+			}
 			m.oauth[key] = u.ID
 			return cloneRecord(u), false, nil
 		}
@@ -154,14 +175,31 @@ func (m *memoryRepo) FindOrCreateOAuthUser(_ context.Context, provider, provider
 	m.seq++
 	now := time.Now().UTC()
 	rec := &userRecord{
-		ID:        fmt.Sprintf("user-%d", m.seq),
-		Email:     email,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:             fmt.Sprintf("user-%d", m.seq),
+		Email:          email,
+		EmailVerified:  true,
+		Role:           defaultRole,
+		SessionVersion: 1,
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
 	m.users[rec.ID] = rec
 	m.oauth[key] = rec.ID
 	return cloneRecord(rec), true, nil
+}
+
+func (m *memoryRepo) markEmailVerified(userID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if u, ok := m.users[userID]; ok {
+		u.EmailVerified = true
+	}
+}
+
+func (m *memoryRepo) deleteUser(userID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.users, userID)
 }
 
 func cloneRecord(r *userRecord) *userRecord {
@@ -191,7 +229,21 @@ func withGoogleTestEndpoints(endpoint oauth2.Endpoint, userInfoURL string, clien
 	}
 }
 
-func newTestApp(t *testing.T, opts ...Option) (*Auth, *httptest.Server, *http.Client) {
+func newCookieClient(t *testing.T) *http.Client {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatalf("cookiejar.New failed: %v", err)
+	}
+	return &http.Client{
+		Jar: jar,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func newTestAppWithRepo(t *testing.T, opts ...Option) (*Auth, *memoryRepo, *httptest.Server, *http.Client) {
 	t.Helper()
 	repo := newMemoryRepo()
 	baseOpts := []Option{
@@ -211,20 +263,36 @@ func newTestApp(t *testing.T, opts ...Option) (*Auth, *httptest.Server, *http.Cl
 		u, _ := UserFromContext(r.Context())
 		writeJSON(w, http.StatusOK, map[string]any{"user": u})
 	})))
+	mux.Handle("POST /api/mutate", a.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})))
+	mux.Handle("POST /api/session-tag", a.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.SessionManager().Put(r.Context(), "tenant_id", "acme")
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})))
+	mux.Handle("GET /api/session-tag", a.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{
+			"tenant_id": a.SessionManager().GetString(r.Context(), "tenant_id"),
+		})
+	})))
+	mux.Handle("GET /api/manager", a.RequireMinRole("manager")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, _ := UserFromContext(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{"user": u})
+	})))
+	mux.Handle("GET /api/exact-roles", a.RequireRoles("supervisor", "director")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, _ := UserFromContext(r.Context())
+		writeJSON(w, http.StatusOK, map[string]any{"user": u})
+	})))
 
 	srv := httptest.NewServer(a.Middleware(mux))
 	t.Cleanup(srv.Close)
 
-	jar, err := cookiejar.New(nil)
-	if err != nil {
-		t.Fatalf("cookiejar.New failed: %v", err)
-	}
-	client := &http.Client{
-		Jar: jar,
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	return a, repo, srv, newCookieClient(t)
+}
+
+func newTestApp(t *testing.T, opts ...Option) (*Auth, *httptest.Server, *http.Client) {
+	t.Helper()
+	a, _, srv, client := newTestAppWithRepo(t, opts...)
 	return a, srv, client
 }
 
@@ -266,22 +334,37 @@ func TestRegisterLoginLogoutAndHooks(t *testing.T) {
 		}),
 	)
 
+	shortPw := postJSON(t, client, srv.URL+"/auth/register", map[string]string{
+		"email":    "short@example.com",
+		"password": "short11char",
+	})
+	shortPw.Body.Close()
+	if shortPw.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on <12-char password, got %d", shortPw.StatusCode)
+	}
+
 	resp := postJSON(t, client, srv.URL+"/auth/register", map[string]string{
 		"username": "Alice_01",
 		"email":    "Alice@Example.com",
-		"password": "password123",
+		"password": "password1234",
 	})
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("expected 201 on register, got %d", resp.StatusCode)
 	}
+	if resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("expected security headers on /auth/register, got cache=%q nosniff=%q",
+			resp.Header.Get("Cache-Control"), resp.Header.Get("X-Content-Type-Options"))
+	}
+
 	var regBody struct {
 		User User `json:"user"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&regBody); err != nil {
 		t.Fatalf("decode register response failed: %v", err)
 	}
-	if regBody.User.Email != "alice@example.com" || regBody.User.Username == nil || *regBody.User.Username != "Alice_01" || !regBody.User.HasPassword {
+	if regBody.User.Email != "alice@example.com" || regBody.User.Username == nil || *regBody.User.Username != "Alice_01" ||
+		!regBody.User.HasPassword || regBody.User.Role != "user" || regBody.User.EmailVerified {
 		t.Fatalf("unexpected registered user: %+v", regBody.User)
 	}
 	if len(registerEvents) != 1 || registerEvents[0].Provider != ProviderPassword {
@@ -290,7 +373,7 @@ func TestRegisterLoginLogoutAndHooks(t *testing.T) {
 
 	dupEmail := postJSON(t, client, srv.URL+"/auth/register", map[string]string{
 		"email":    "ALICE@example.com",
-		"password": "password123",
+		"password": "password1234",
 	})
 	dupEmail.Body.Close()
 	if dupEmail.StatusCode != http.StatusConflict {
@@ -300,7 +383,7 @@ func TestRegisterLoginLogoutAndHooks(t *testing.T) {
 	dupUsername := postJSON(t, client, srv.URL+"/auth/register", map[string]string{
 		"username": "alice_01",
 		"email":    "other@example.com",
-		"password": "password123",
+		"password": "password1234",
 	})
 	dupUsername.Body.Close()
 	if dupUsername.StatusCode != http.StatusConflict {
@@ -310,16 +393,26 @@ func TestRegisterLoginLogoutAndHooks(t *testing.T) {
 	badUsername := postJSON(t, client, srv.URL+"/auth/register", map[string]string{
 		"username": "not@allowed",
 		"email":    "bad@example.com",
-		"password": "password123",
+		"password": "password1234",
 	})
 	badUsername.Body.Close()
 	if badUsername.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 on username containing @, got %d", badUsername.StatusCode)
 	}
 
+	roleInjection := postJSON(t, client, srv.URL+"/auth/register", map[string]string{
+		"email":    "hacker@example.com",
+		"password": "password1234",
+		"role":     "admin",
+	})
+	roleInjection.Body.Close()
+	if roleInjection.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting unknown role field in public register, got %d", roleInjection.StatusCode)
+	}
+
 	noUname := postJSON(t, client, srv.URL+"/auth/register", map[string]string{
 		"email":    "nouser@example.com",
-		"password": "password123",
+		"password": "password1234",
 	})
 	var noUnameBody struct {
 		User User `json:"user"`
@@ -359,7 +452,7 @@ func TestRegisterLoginLogoutAndHooks(t *testing.T) {
 
 	loginUname := postJSON(t, client, srv.URL+"/auth/login", map[string]string{
 		"identifier": "alice_01",
-		"password":   "password123",
+		"password":   "password1234",
 	})
 	loginUname.Body.Close()
 	if loginUname.StatusCode != http.StatusOK {
@@ -368,7 +461,7 @@ func TestRegisterLoginLogoutAndHooks(t *testing.T) {
 
 	loginEmail := postJSON(t, client, srv.URL+"/auth/login", map[string]string{
 		"identifier": "ALICE@EXAMPLE.COM",
-		"password":   "password123",
+		"password":   "password1234",
 	})
 	loginEmail.Body.Close()
 	if loginEmail.StatusCode != http.StatusOK {
@@ -377,7 +470,7 @@ func TestRegisterLoginLogoutAndHooks(t *testing.T) {
 
 	wrongPw := postJSON(t, client, srv.URL+"/auth/login", map[string]string{
 		"identifier": "alice_01",
-		"password":   "wrongpassword",
+		"password":   "wrongpassword12",
 	})
 	var errBody map[string]string
 	_ = json.NewDecoder(wrongPw.Body).Decode(&errBody)
@@ -391,34 +484,251 @@ func TestRegisterLoginLogoutAndHooks(t *testing.T) {
 	}
 }
 
-func TestCSRFRejectsCrossSitePost(t *testing.T) {
-	_, srv, _ := newTestApp(t)
+func TestCSRFMiddlewareProtectsAuthAndConsumerRoutes(t *testing.T) {
+	_, srv, client := newTestApp(t, WithTrustedOrigins("https://trusted.example.com"))
 
-	req, err := http.NewRequest(http.MethodPost, srv.URL+"/auth/login", strings.NewReader(`{"identifier":"a","password":"b"}`))
+	regResp := postJSON(t, client, srv.URL+"/auth/register", map[string]string{
+		"email":    "csrf@example.com",
+		"password": "password1234",
+	})
+	regResp.Body.Close()
+	if regResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 on register, got %d", regResp.StatusCode)
+	}
+
+	for _, path := range []string{"/auth/login", "/api/mutate"} {
+		req, err := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(`{"identifier":"a","password":"b"}`))
+		if err != nil {
+			t.Fatalf("NewRequest failed: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		req.Header.Set("Origin", "https://evil.example.com")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("Do failed: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 for cross-site POST to %s, got %d", path, resp.StatusCode)
+		}
+	}
+
+	trustedReq, err := http.NewRequest(http.MethodPost, srv.URL+"/api/mutate", strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatalf("NewRequest failed: %v", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	trustedReq.Header.Set("Content-Type", "application/json")
+	trustedReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	trustedReq.Header.Set("Origin", "https://trusted.example.com")
 
-	resp, err := http.DefaultClient.Do(req)
+	trustedResp, err := client.Do(trustedReq)
 	if err != nil {
 		t.Fatalf("Do failed: %v", err)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for cross-site POST, got %d", resp.StatusCode)
+	trustedResp.Body.Close()
+	if trustedResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for trusted origin POST to /api/mutate, got %d", trustedResp.StatusCode)
+	}
+}
+
+func TestSessionClearsPriorDataAndRevokesOnPasswordChange(t *testing.T) {
+	a, repo, srv, client1 := newTestAppWithRepo(t)
+	client2 := newCookieClient(t)
+	srvURL, _ := url.Parse(srv.URL)
+
+	regA := postJSON(t, client1, srv.URL+"/auth/register", map[string]string{
+		"email":    "alice@example.com",
+		"password": "alicepassword12",
+	})
+	var bodyA struct {
+		User User `json:"user"`
+	}
+	_ = json.NewDecoder(regA.Body).Decode(&bodyA)
+	regA.Body.Close()
+
+	// Populate custom session key as Alice.
+	tagResp := postJSON(t, client1, srv.URL+"/api/session-tag", map[string]any{})
+	tagResp.Body.Close()
+	if tagResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 setting session tag, got %d", tagResp.StatusCode)
+	}
+	tokenBeforeSwitch := client1.Jar.Cookies(srvURL)[0].Value
+
+	// Log in as Alice on a second device too.
+	loginDevice2 := postJSON(t, client2, srv.URL+"/auth/login", map[string]string{
+		"identifier": "alice@example.com",
+		"password":   "alicepassword12",
+	})
+	loginDevice2.Body.Close()
+	if loginDevice2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for device2 login, got %d", loginDevice2.StatusCode)
+	}
+
+	// Change Alice's password: device2's active session must be revoked immediately.
+	if err := a.ChangePassword(context.Background(), bodyA.User.ID, "alicepassword12", "alicenewpass12"); err != nil {
+		t.Fatalf("ChangePassword failed: %v", err)
+	}
+	protDev2, err := client2.Get(srv.URL + "/api/protected")
+	if err != nil {
+		t.Fatalf("GET /api/protected failed: %v", err)
+	}
+	protDev2.Body.Close()
+	if protDev2.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on device2 after password change, got %d", protDev2.StatusCode)
+	}
+	meDev2, _ := client2.Get(srv.URL + "/auth/me")
+	meDev2.Body.Close()
+	if meDev2.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on /auth/me for device2 after password change, got %d", meDev2.StatusCode)
+	}
+
+	// Register Bob in client1 without logging out first -> token rotates and Alice's tenant_id is wiped.
+	regB := postJSON(t, client1, srv.URL+"/auth/register", map[string]string{
+		"email":    "bob@example.com",
+		"password": "bobpassword123",
+	})
+	var bodyB struct {
+		User User `json:"user"`
+	}
+	_ = json.NewDecoder(regB.Body).Decode(&bodyB)
+	regB.Body.Close()
+	if regB.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for Bob register, got %d", regB.StatusCode)
+	}
+	tokenAfterSwitch := client1.Jar.Cookies(srvURL)[0].Value
+	if tokenAfterSwitch == "" || tokenAfterSwitch == tokenBeforeSwitch {
+		t.Fatalf("expected session token rotation on user switch, before=%q after=%q", tokenBeforeSwitch, tokenAfterSwitch)
+	}
+
+	tagCheck, err := client1.Get(srv.URL + "/api/session-tag")
+	if err != nil {
+		t.Fatalf("GET /api/session-tag failed: %v", err)
+	}
+	var tagData map[string]string
+	_ = json.NewDecoder(tagCheck.Body).Decode(&tagData)
+	tagCheck.Body.Close()
+	if tagData["tenant_id"] != "" {
+		t.Fatalf("expected prior user's tenant_id to be cleared on login, got %q", tagData["tenant_id"])
+	}
+
+	// Deleting Bob from the store must invalidate his active session.
+	repo.deleteUser(bodyB.User.ID)
+	protAfterDelete, _ := client1.Get(srv.URL + "/api/protected")
+	protAfterDelete.Body.Close()
+	if protAfterDelete.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after deleting active user, got %d", protAfterDelete.StatusCode)
+	}
+}
+
+func TestRBACHierarchyAndRoles(t *testing.T) {
+	a, _, srv, client := newTestAppWithRepo(t,
+		WithRoleHierarchy("staff", "supervisor", "manager", "director", "admin"),
+	)
+
+	// Unauthenticated request gets 401.
+	unauthMgr, _ := client.Get(srv.URL + "/api/manager")
+	unauthMgr.Body.Close()
+	if unauthMgr.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated manager route, got %d", unauthMgr.StatusCode)
+	}
+
+	// Registered user defaults to lowest hierarchy role ("staff").
+	regResp := postJSON(t, client, srv.URL+"/auth/register", map[string]string{
+		"email":    "staff@example.com",
+		"password": "staffpassword12",
+	})
+	var regBody struct {
+		User User `json:"user"`
+	}
+	_ = json.NewDecoder(regResp.Body).Decode(&regBody)
+	regResp.Body.Close()
+	if regBody.User.Role != "staff" {
+		t.Fatalf("expected default role 'staff', got %q", regBody.User.Role)
+	}
+
+	ctx := context.Background()
+	if _, err := a.SetRole(ctx, regBody.User.ID, "unknown_role"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for unknown role, got %v", err)
+	}
+
+	cases := []struct {
+		role        string
+		wantManager int
+		wantExact   int
+	}{
+		{"staff", http.StatusForbidden, http.StatusForbidden},
+		{"supervisor", http.StatusForbidden, http.StatusOK},
+		{"manager", http.StatusOK, http.StatusForbidden},
+		{"director", http.StatusOK, http.StatusOK},
+		{"admin", http.StatusOK, http.StatusForbidden},
+	}
+
+	for _, tc := range cases {
+		updated, err := a.SetRole(ctx, regBody.User.ID, tc.role)
+		if err != nil || updated.Role != tc.role {
+			t.Fatalf("SetRole(%q) failed: user=%+v err=%v", tc.role, updated, err)
+		}
+
+		mgrResp, err := client.Get(srv.URL + "/api/manager")
+		if err != nil {
+			t.Fatalf("GET /api/manager failed: %v", err)
+		}
+		mgrResp.Body.Close()
+		if mgrResp.StatusCode != tc.wantManager {
+			t.Fatalf("role=%s /api/manager: want %d got %d", tc.role, tc.wantManager, mgrResp.StatusCode)
+		}
+
+		exactResp, err := client.Get(srv.URL + "/api/exact-roles")
+		if err != nil {
+			t.Fatalf("GET /api/exact-roles failed: %v", err)
+		}
+		exactResp.Body.Close()
+		if exactResp.StatusCode != tc.wantExact {
+			t.Fatalf("role=%s /api/exact-roles: want %d got %d", tc.role, tc.wantExact, exactResp.StatusCode)
+		}
+	}
+
+	// Fail closed when RequireMinRole is used without WithRoleHierarchy.
+	noHier, _ := New(nil, withTestRepo(newMemoryRepo()), WithSessionStore(memstore.New()), WithCookieSecure(false))
+	t.Cleanup(noHier.Close)
+	h := noHier.RequireMinRole("manager")(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/api/manager", nil)
+	req = req.WithContext(ContextWithUser(req.Context(), &User{ID: "u1", Role: "admin"}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 fail-closed when hierarchy not configured, got %d", rec.Code)
+	}
+
+	// Invalid hierarchy configs fail fast in New().
+	if _, err := New(nil, withTestRepo(newMemoryRepo()), WithSessionStore(memstore.New()), WithRoleHierarchy("a", "a")); err == nil {
+		t.Fatal("expected duplicate role in hierarchy to fail")
+	}
+	if _, err := New(nil, withTestRepo(newMemoryRepo()), WithSessionStore(memstore.New()), WithRoleHierarchy("staff", "manager"), WithDefaultRole("admin")); err == nil {
+		t.Fatal("expected default role outside hierarchy to fail")
 	}
 }
 
 func TestHeadlessMaintenanceContextHelperAndCustomErrorHandler(t *testing.T) {
 	customErrCalled := false
+	customArgon := Argon2Params{
+		Memory:      24576,
+		Iterations:  3,
+		Parallelism: 1,
+		SaltLength:  16,
+		KeyLength:   32,
+	}
 	a, _, _ := newTestApp(t,
-		WithPasswordValidator(func(pw string) error {
-			if len(pw) < 10 {
-				return errors.New("min 10 chars")
-			}
-			return nil
+		WithArgon2Params(customArgon),
+		WithPasswordPolicy(PasswordPolicy{
+			MinLength:        12,
+			RequireUppercase: true,
+			RequireDigit:     true,
+			RequireSymbol:    true,
 		}),
 		WithErrorHandler(func(w http.ResponseWriter, _ *http.Request, err error) {
 			customErrCalled = true
@@ -426,12 +736,16 @@ func TestHeadlessMaintenanceContextHelperAndCustomErrorHandler(t *testing.T) {
 		}),
 	)
 
-	ctx := context.Background()
-	if _, err := a.Register(ctx, RegisterInput{Email: "short@example.com", Password: "shortpw8"}); !errors.Is(err, ErrInvalidInput) {
-		t.Fatalf("expected ErrInvalidInput from custom validator, got %v", err)
+	if !strings.Contains(a.dummyPasswordHash, "m=24576,t=3,p=1") {
+		t.Fatalf("expected dummyPasswordHash to match custom Argon2 params, got %q", a.dummyPasswordHash)
 	}
 
-	user, err := a.Register(ctx, RegisterInput{Email: "dev@example.com", Password: "longpassword10"})
+	ctx := context.Background()
+	if _, err := a.Register(ctx, RegisterInput{Email: "weak@example.com", Password: "lowercaseonly12"}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput from strict password policy, got %v", err)
+	}
+
+	user, err := a.Register(ctx, RegisterInput{Email: "dev@example.com", Password: "StrongPass123!"})
 	if err != nil {
 		t.Fatalf("Register failed: %v", err)
 	}
@@ -441,13 +755,13 @@ func TestHeadlessMaintenanceContextHelperAndCustomErrorHandler(t *testing.T) {
 		t.Fatalf("SetUsername failed: user=%+v err=%v", updated, err)
 	}
 
-	if err := a.ChangePassword(ctx, user.ID, "wrong-current", "newpassword10"); !errors.Is(err, ErrInvalidCredentials) {
+	if err := a.ChangePassword(ctx, user.ID, "wrong-current", "NewStrong123!"); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("expected ErrInvalidCredentials for wrong current password, got %v", err)
 	}
-	if err := a.ChangePassword(ctx, user.ID, "longpassword10", "newpassword10"); err != nil {
+	if err := a.ChangePassword(ctx, user.ID, "StrongPass123!", "NewStrong123!"); err != nil {
 		t.Fatalf("ChangePassword failed: %v", err)
 	}
-	if _, err := a.Authenticate(ctx, "dev_user", "newpassword10"); err != nil {
+	if _, err := a.Authenticate(ctx, "dev_user", "NewStrong123!"); err != nil {
 		t.Fatalf("Authenticate with changed password failed: %v", err)
 	}
 
@@ -500,7 +814,7 @@ func TestGoogleDisabledByDefault(t *testing.T) {
 	}
 }
 
-func TestGoogleOAuthPKCEFlowLinkingAndSecurity(t *testing.T) {
+func TestGoogleOAuthPKCEFlowPreATOAndReplaySecurity(t *testing.T) {
 	var expectedChallenge string
 	mockInfo := googleUserInfo{
 		Sub:           "google-sub-123",
@@ -549,7 +863,7 @@ func TestGoogleOAuthPKCEFlowLinkingAndSecurity(t *testing.T) {
 		TokenURL: googleMock.URL + "/token",
 	}
 
-	_, srv, client := newTestApp(t,
+	a, repo, srv, client := newTestAppWithRepo(t,
 		WithGoogle(GoogleConfig{
 			ClientID:     "test-client-id",
 			ClientSecret: "test-client-secret",
@@ -558,6 +872,7 @@ func TestGoogleOAuthPKCEFlowLinkingAndSecurity(t *testing.T) {
 		withGoogleTestEndpoints(endpoint, googleMock.URL+"/userinfo", googleMock.Client()),
 		WithSuccessRedirect("/dashboard"),
 		WithErrorRedirect("/login?err=oauth"),
+		WithRoleHierarchy("staff", "manager"),
 		WithOnRegister(func(_ context.Context, ev AuthEvent) error {
 			registerEvs = append(registerEvs, ev)
 			return nil
@@ -568,34 +883,42 @@ func TestGoogleOAuthPKCEFlowLinkingAndSecurity(t *testing.T) {
 		}),
 	)
 
-	provResp, _ := client.Get(srv.URL + "/auth/providers")
-	var providers map[string]bool
-	_ = json.NewDecoder(provResp.Body).Decode(&providers)
-	provResp.Body.Close()
-	if !providers["google"] {
-		t.Fatal("expected google provider to be enabled")
+	startOAuth := func() (state string) {
+		startResp, err := client.Get(srv.URL + "/auth/google/login")
+		if err != nil {
+			t.Fatalf("GET /auth/google/login failed: %v", err)
+		}
+		startResp.Body.Close()
+		if startResp.StatusCode != http.StatusFound {
+			t.Fatalf("expected 302 redirect to Google, got %d", startResp.StatusCode)
+		}
+		if startResp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("expected Cache-Control: no-store on google login redirect")
+		}
+		loc, err := url.Parse(startResp.Header.Get("Location"))
+		if err != nil {
+			t.Fatalf("parse redirect location failed: %v", err)
+		}
+		state = loc.Query().Get("state")
+		expectedChallenge = loc.Query().Get("code_challenge")
+		if state == "" || expectedChallenge == "" || loc.Query().Get("code_challenge_method") != "S256" {
+			t.Fatalf("missing PKCE/state params in auth URL: %s", loc.String())
+		}
+		return state
 	}
 
-	startResp, err := client.Get(srv.URL + "/auth/google/login")
-	if err != nil {
-		t.Fatalf("GET /auth/google/login failed: %v", err)
-	}
-	startResp.Body.Close()
-	if startResp.StatusCode != http.StatusFound {
-		t.Fatalf("expected 302 redirect to Google, got %d", startResp.StatusCode)
+	// First-time Google signup creates verified user with default hierarchy role.
+	state := startOAuth()
+
+	// Stray error callback with wrong state must NOT wipe pending OAuth state.
+	strayErr, _ := client.Get(srv.URL + "/auth/google/callback?error=access_denied&state=wrong-state")
+	strayErr.Body.Close()
+	if strayErr.Header.Get("Location") != "/login?err=oauth" {
+		t.Fatalf("expected error redirect for stray error param, got %q", strayErr.Header.Get("Location"))
 	}
 
-	loc, err := url.Parse(startResp.Header.Get("Location"))
-	if err != nil {
-		t.Fatalf("parse redirect location failed: %v", err)
-	}
-	state := loc.Query().Get("state")
-	expectedChallenge = loc.Query().Get("code_challenge")
-	if state == "" || expectedChallenge == "" || loc.Query().Get("code_challenge_method") != "S256" {
-		t.Fatalf("missing PKCE/state params in auth URL: %s", loc.String())
-	}
-
-	cbResp, err := client.Get(srv.URL + "/auth/google/callback?code=valid-code&state=" + url.QueryEscape(state))
+	cbURL := srv.URL + "/auth/google/callback?code=valid-code&state=" + url.QueryEscape(state)
+	cbResp, err := client.Get(cbURL)
 	if err != nil {
 		t.Fatalf("callback failed: %v", err)
 	}
@@ -603,9 +926,15 @@ func TestGoogleOAuthPKCEFlowLinkingAndSecurity(t *testing.T) {
 	if cbResp.StatusCode != http.StatusFound || cbResp.Header.Get("Location") != "/dashboard" {
 		t.Fatalf("expected 302 to /dashboard, got status=%d loc=%q", cbResp.StatusCode, cbResp.Header.Get("Location"))
 	}
-
 	if len(registerEvs) != 1 || registerEvs[0].Provider != ProviderGoogle || registerEvs[0].Profile == nil || registerEvs[0].Profile.Name != "Google User" {
 		t.Fatalf("unexpected google register event: %+v", registerEvs)
+	}
+
+	// Replaying the exact same callback URL must fail after state consumption.
+	replayResp, _ := client.Get(cbURL)
+	replayResp.Body.Close()
+	if replayResp.Header.Get("Location") != "/login?err=oauth" {
+		t.Fatalf("expected replay callback to redirect to error page, got %q", replayResp.Header.Get("Location"))
 	}
 
 	meResp, err := client.Get(srv.URL + "/auth/me")
@@ -617,13 +946,15 @@ func TestGoogleOAuthPKCEFlowLinkingAndSecurity(t *testing.T) {
 	}
 	_ = json.NewDecoder(meResp.Body).Decode(&meBody)
 	meResp.Body.Close()
-	if meResp.StatusCode != http.StatusOK || meBody.User.Username != nil || meBody.User.HasPassword {
-		t.Fatalf("expected Google-first user with nil username & HasPassword=false, got status=%d user=%+v", meResp.StatusCode, meBody.User)
+	if meResp.StatusCode != http.StatusOK || meBody.User.Username != nil || meBody.User.HasPassword ||
+		!meBody.User.EmailVerified || meBody.User.Role != "staff" {
+		t.Fatalf("unexpected Google-first user: status=%d user=%+v", meResp.StatusCode, meBody.User)
 	}
 
+	// Password login and local register hijack against Google-only account must be blocked.
 	pwLogin := postJSON(t, client, srv.URL+"/auth/login", map[string]string{
 		"identifier": "guser@example.com",
-		"password":   "anypassword",
+		"password":   "anypassword12",
 	})
 	pwLogin.Body.Close()
 	if pwLogin.StatusCode != http.StatusUnauthorized {
@@ -632,7 +963,7 @@ func TestGoogleOAuthPKCEFlowLinkingAndSecurity(t *testing.T) {
 
 	hijackReg := postJSON(t, client, srv.URL+"/auth/register", map[string]string{
 		"email":    "guser@example.com",
-		"password": "attackerpassword",
+		"password": "attackerpassword12",
 	})
 	hijackReg.Body.Close()
 	if hijackReg.StatusCode != http.StatusConflict {
@@ -642,18 +973,11 @@ func TestGoogleOAuthPKCEFlowLinkingAndSecurity(t *testing.T) {
 	logoutResp := postJSON(t, client, srv.URL+"/auth/logout", map[string]any{})
 	logoutResp.Body.Close()
 
-	badStateStart, _ := client.Get(srv.URL + "/auth/google/login")
-	badStateStart.Body.Close()
-	badStateCB, _ := client.Get(srv.URL + "/auth/google/callback?code=valid-code&state=wrong-state")
-	badStateCB.Body.Close()
-	if badStateCB.Header.Get("Location") != "/login?err=oauth" {
-		t.Fatalf("expected error redirect on state mismatch, got %q", badStateCB.Header.Get("Location"))
-	}
-
+	// Pre-Account Takeover guard: unverified local account MUST NOT auto-link to Google login.
 	localReg := postJSON(t, client, srv.URL+"/auth/register", map[string]string{
 		"username": "linked_local",
 		"email":    "linked@example.com",
-		"password": "localpassword123",
+		"password": "localpassword12",
 	})
 	var localUser struct {
 		User User `json:"user"`
@@ -663,35 +987,50 @@ func TestGoogleOAuthPKCEFlowLinkingAndSecurity(t *testing.T) {
 	logout2 := postJSON(t, client, srv.URL+"/auth/logout", map[string]any{})
 	logout2.Body.Close()
 
+	// Unverified Google email must be rejected.
 	mockInfo = googleUserInfo{
 		Sub:           "google-sub-unverified",
 		Email:         "linked@example.com",
 		EmailVerified: false,
 		Name:          "Unverified",
 	}
-	unverStart, _ := client.Get(srv.URL + "/auth/google/login")
-	unverLoc, _ := url.Parse(unverStart.Header.Get("Location"))
-	unverStart.Body.Close()
-	expectedChallenge = unverLoc.Query().Get("code_challenge")
-	unverCB, _ := client.Get(srv.URL + "/auth/google/callback?code=valid-code&state=" + url.QueryEscape(unverLoc.Query().Get("state")))
+	unverState := startOAuth()
+	unverCB, _ := client.Get(srv.URL + "/auth/google/callback?code=valid-code&state=" + url.QueryEscape(unverState))
 	unverCB.Body.Close()
 	if unverCB.Header.Get("Location") != "/login?err=oauth" {
-		t.Fatalf("expected error redirect for unverified email, got %q", unverCB.Header.Get("Location"))
+		t.Fatalf("expected error redirect for unverified Google email, got %q", unverCB.Header.Get("Location"))
 	}
 
+	// Pre-Account Takeover guard: unverified local account MUST NOT auto-link to Google login.
+	mockInfo = googleUserInfo{
+		Sub:           "google-sub-preato",
+		Email:         "linked@example.com",
+		EmailVerified: true,
+		Name:          "Victim",
+	}
+	preATOState := startOAuth()
+	preATOCB, _ := client.Get(srv.URL + "/auth/google/callback?code=valid-code&state=" + url.QueryEscape(preATOState))
+	preATOCB.Body.Close()
+	if preATOCB.Header.Get("Location") != "/login?err=oauth" {
+		t.Fatalf("expected Pre-ATO auto-link to unverified local account to be blocked, got %q", preATOCB.Header.Get("Location"))
+	}
+	mePreATO, _ := client.Get(srv.URL + "/auth/me")
+	mePreATO.Body.Close()
+	if mePreATO.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected victim NOT to be logged into attacker's unverified account, got %d", mePreATO.StatusCode)
+	}
+
+	// Once local email is marked verified, Google linking succeeds without firing OnRegister.
+	repo.markEmailVerified(localUser.User.ID)
 	regCountBeforeLink := len(registerEvs)
-	mockInfo.EmailVerified = true
-	linkStart, _ := client.Get(srv.URL + "/auth/google/login")
-	linkLoc, _ := url.Parse(linkStart.Header.Get("Location"))
-	linkStart.Body.Close()
-	expectedChallenge = linkLoc.Query().Get("code_challenge")
-	linkCB, _ := client.Get(srv.URL + "/auth/google/callback?code=valid-code&state=" + url.QueryEscape(linkLoc.Query().Get("state")))
+	linkState := startOAuth()
+	linkCB, _ := client.Get(srv.URL + "/auth/google/callback?code=valid-code&state=" + url.QueryEscape(linkState))
 	linkCB.Body.Close()
 	if linkCB.Header.Get("Location") != "/dashboard" {
-		t.Fatalf("expected verified Google email to link cleanly, got %q", linkCB.Header.Get("Location"))
+		t.Fatalf("expected verified email account to link cleanly, got %q", linkCB.Header.Get("Location"))
 	}
 	if len(registerEvs) != regCountBeforeLink {
-		t.Fatal("expected OnRegister NOT to fire when linking to existing local user")
+		t.Fatal("expected OnRegister NOT to fire when linking to existing verified user")
 	}
 
 	meLinked, _ := client.Get(srv.URL + "/auth/me")
@@ -703,18 +1042,95 @@ func TestGoogleOAuthPKCEFlowLinkingAndSecurity(t *testing.T) {
 	if meLinkedBody.User.ID != localUser.User.ID {
 		t.Fatalf("expected linked user ID %s, got %s", localUser.User.ID, meLinkedBody.User.ID)
 	}
+
+	// Expired OAuth state must be rejected.
+	expHandler := a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.session.Put(r.Context(), sessionKeyOAuthState, "expired-state")
+		a.session.Put(r.Context(), sessionKeyOAuthVerifier, "dummy-verifier")
+		a.session.Put(r.Context(), sessionKeyOAuthExp, strconv.FormatInt(time.Now().Add(-time.Minute).Unix(), 10))
+		w.WriteHeader(http.StatusOK)
+	}))
+	seedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/seed" {
+			expHandler.ServeHTTP(w, r)
+			return
+		}
+		a.Middleware(http.StripPrefix("/auth", a.Handler())).ServeHTTP(w, r)
+	}))
+	t.Cleanup(seedSrv.Close)
+
+	expClient := newCookieClient(t)
+	seedResp, _ := expClient.Get(seedSrv.URL + "/seed")
+	seedResp.Body.Close()
+	expCB, _ := expClient.Get(seedSrv.URL + "/auth/google/callback?code=valid-code&state=expired-state")
+	expCB.Body.Close()
+	if expCB.Header.Get("Location") != "/login?err=oauth" {
+		t.Fatalf("expected expired state to redirect to error page, got %q", expCB.Header.Get("Location"))
+	}
+
 	if len(loginEvs) < 2 {
 		t.Fatalf("expected google login events, got %d", len(loginEvs))
 	}
 }
 
-func TestNewFromEnvPartialGoogleFailsFast(t *testing.T) {
-	t.Setenv("AUTH_GOOGLE_CLIENT_ID", "only-id")
-	t.Setenv("AUTH_GOOGLE_CLIENT_SECRET", "")
-	t.Setenv("AUTH_GOOGLE_REDIRECT_URL", "")
+func TestNewFromEnvPartialGoogleAndPasswordPolicy(t *testing.T) {
+	t.Run("partial google fails fast", func(t *testing.T) {
+		t.Setenv("AUTH_GOOGLE_CLIENT_ID", "only-id")
+		t.Setenv("AUTH_GOOGLE_CLIENT_SECRET", "")
+		t.Setenv("AUTH_GOOGLE_REDIRECT_URL", "")
 
-	_, err := NewFromEnv(nil, withTestRepo(newMemoryRepo()), WithSessionStore(memstore.New()))
-	if err == nil {
-		t.Fatal("expected configuration error when Google env vars are partially set")
+		if _, err := NewFromEnv(nil, withTestRepo(newMemoryRepo()), WithSessionStore(memstore.New())); err == nil {
+			t.Fatal("expected configuration error when Google env vars are partially set")
+		}
+	})
+
+	t.Run("password policy from env", func(t *testing.T) {
+		t.Setenv("AUTH_PASSWORD_MIN_LENGTH", "14")
+		t.Setenv("AUTH_PASSWORD_REQUIRE_UPPER", "true")
+		t.Setenv("AUTH_PASSWORD_REQUIRE_DIGIT", "true")
+		t.Setenv("AUTH_PASSWORD_REQUIRE_SYMBOL", "true")
+
+		a, err := NewFromEnv(nil, withTestRepo(newMemoryRepo()), WithSessionStore(memstore.New()))
+		if err != nil {
+			t.Fatalf("NewFromEnv failed: %v", err)
+		}
+		defer a.Close()
+
+		ctx := context.Background()
+		if _, err := a.Register(ctx, RegisterInput{Email: "a@example.com", Password: "ShortPass123!"}); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("expected 13-char password to fail min length 14, got %v", err)
+		}
+		if _, err := a.Register(ctx, RegisterInput{Email: "a@example.com", Password: "LongEnough123!"}); err != nil {
+			t.Fatalf("expected valid 14-char complex password to pass, got %v", err)
+		}
+	})
+
+	t.Run("invalid password env fails fast", func(t *testing.T) {
+		t.Setenv("AUTH_PASSWORD_MIN_LENGTH", "not-a-number")
+		if _, err := NewFromEnv(nil, withTestRepo(newMemoryRepo()), WithSessionStore(memstore.New())); err == nil {
+			t.Fatal("expected invalid AUTH_PASSWORD_MIN_LENGTH to fail fast")
+		}
+	})
+}
+
+func TestArgon2SemaphoreRespectsContextAndCapsLoginPassword(t *testing.T) {
+	a, _, _ := newTestApp(t)
+
+	// Fill semaphore slots and verify canceled context fails immediately instead of blocking.
+	for i := 0; i < cap(a.argon2Sem); i++ {
+		a.argon2Sem <- struct{}{}
+	}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := a.hashPassword(canceledCtx, "validpassword12"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled when semaphore is saturated, got %v", err)
+	}
+	for i := 0; i < cap(a.argon2Sem); i++ {
+		<-a.argon2Sem
+	}
+
+	// Overly long password on Authenticate must be rejected without erroring.
+	if _, err := a.Authenticate(context.Background(), "nobody@example.com", strings.Repeat("x", maxAuthPasswordBytes+1)); !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("expected ErrInvalidCredentials for oversized login password, got %v", err)
 	}
 }

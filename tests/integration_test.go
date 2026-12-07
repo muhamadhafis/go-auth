@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	auth "auth-go"
+	auth "github.com/muhamadhafis/go-auth"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -38,7 +38,11 @@ func TestPostgreSQLIntegration(t *testing.T) {
 		t.Fatal("MigrationSQL must not hardcode public. schema prefix")
 	}
 
-	a, err := auth.New(pool, auth.WithCookieSecure(false))
+	a, err := auth.New(
+		pool,
+		auth.WithCookieSecure(false),
+		auth.WithRoleHierarchy("staff", "supervisor", "manager", "director", "admin"),
+	)
 	if err != nil {
 		t.Fatalf("auth.New failed: %v", err)
 	}
@@ -65,6 +69,11 @@ func TestPostgreSQLIntegration(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"user": u})
 	})))
+	mux.Handle("GET /api/manager", a.RequireMinRole("manager")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, _ := auth.UserFromContext(r.Context())
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"user": u})
+	})))
 
 	srv := httptest.NewServer(a.Middleware(mux))
 	defer srv.Close()
@@ -75,10 +84,13 @@ func TestPostgreSQLIntegration(t *testing.T) {
 	}
 	client := &http.Client{Jar: jar}
 
+	jar2, _ := cookiejar.New(nil)
+	client2 := &http.Client{Jar: jar2}
+
 	regPayload, _ := json.Marshal(map[string]string{
 		"username": "int_alice",
 		"email":    "INT_Alice@example.com",
-		"password": "pgpassword123",
+		"password": "pgpassword1234",
 	})
 	regResp, err := client.Post(srv.URL+"/auth/register", "application/json", bytes.NewReader(regPayload))
 	if err != nil {
@@ -89,8 +101,8 @@ func TestPostgreSQLIntegration(t *testing.T) {
 	}
 	_ = json.NewDecoder(regResp.Body).Decode(&regBody)
 	regResp.Body.Close()
-	if regResp.StatusCode != http.StatusCreated {
-		t.Fatalf("expected 201 on register, got %d", regResp.StatusCode)
+	if regResp.StatusCode != http.StatusCreated || regBody.User.Role != "staff" {
+		t.Fatalf("expected 201 with default role staff on register, got status=%d role=%q", regResp.StatusCode, regBody.User.Role)
 	}
 
 	srvURL, _ := url.Parse(srv.URL)
@@ -135,7 +147,7 @@ func TestPostgreSQLIntegration(t *testing.T) {
 
 	loginPayload, _ := json.Marshal(map[string]string{
 		"identifier": "INT_ALICE",
-		"password":   "pgpassword123",
+		"password":   "pgpassword1234",
 	})
 	loginResp, err := client.Post(srv.URL+"/auth/login", "application/json", bytes.NewReader(loginPayload))
 	if err != nil {
@@ -146,27 +158,50 @@ func TestPostgreSQLIntegration(t *testing.T) {
 		t.Fatalf("expected 200 on username login, got %d", loginResp.StatusCode)
 	}
 
+	loginResp2, err := client2.Post(srv.URL+"/auth/login", "application/json", bytes.NewReader(loginPayload))
+	if err != nil {
+		t.Fatalf("second device POST /auth/login failed: %v", err)
+	}
+	loginResp2.Body.Close()
+	if loginResp2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on second device login, got %d", loginResp2.StatusCode)
+	}
+
 	token2 := jar.Cookies(srvURL)[0].Value
 	if token2 == "" || token2 == token1 {
 		t.Fatalf("expected RenewToken to issue distinct session token, old=%q new=%q", token1, token2)
 	}
 
-	protAuth, err := client.Get(srv.URL + "/api/protected")
-	if err != nil {
-		t.Fatalf("GET /api/protected after login failed: %v", err)
+	// RBAC check against PostgreSQL: staff gets 403, after SetRole("director") gets 200.
+	mgrDenied, _ := client.Get(srv.URL + "/api/manager")
+	mgrDenied.Body.Close()
+	if mgrDenied.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on /api/manager for staff, got %d", mgrDenied.StatusCode)
 	}
-	protAuth.Body.Close()
-	if protAuth.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 on protected route after login, got %d", protAuth.StatusCode)
+	if _, err := a.SetRole(ctx, regBody.User.ID, "director"); err != nil {
+		t.Fatalf("SetRole failed: %v", err)
+	}
+	mgrAllowed, _ := client.Get(srv.URL + "/api/manager")
+	mgrAllowed.Body.Close()
+	if mgrAllowed.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /api/manager for director, got %d", mgrAllowed.StatusCode)
 	}
 
 	if _, err := a.SetUsername(ctx, regBody.User.ID, "int_alice_renamed"); err != nil {
 		t.Fatalf("SetUsername failed: %v", err)
 	}
-	if err := a.ChangePassword(ctx, regBody.User.ID, "pgpassword123", "newpgpassword123"); err != nil {
+	if err := a.ChangePassword(ctx, regBody.User.ID, "pgpassword1234", "newpgpassword1234"); err != nil {
 		t.Fatalf("ChangePassword failed: %v", err)
 	}
-	if _, err := a.Authenticate(ctx, "int_alice_renamed", "newpgpassword123"); err != nil {
+
+	// Active session on client2 must be revoked immediately after password change.
+	revokedResp, _ := client2.Get(srv.URL + "/api/protected")
+	revokedResp.Body.Close()
+	if revokedResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on client2 after password change, got %d", revokedResp.StatusCode)
+	}
+
+	if _, err := a.Authenticate(ctx, "int_alice_renamed", "newpgpassword1234"); err != nil {
 		t.Fatalf("Authenticate after SetUsername + ChangePassword failed: %v", err)
 	}
 }

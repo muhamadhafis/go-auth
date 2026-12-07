@@ -75,3 +75,50 @@ func TestVerifyPasswordRejectsMalformed(t *testing.T) {
 		}
 	}
 }
+
+func TestPasswordPolicyValidation(t *testing.T) {
+	def := DefaultPasswordPolicy()
+	if err := def.Validate("short11char"); err == nil {
+		t.Fatal("expected default policy to reject 11-character password")
+	}
+	if err := def.Validate("valid12chars"); err != nil {
+		t.Fatalf("expected default policy to accept 12-character password, got %v", err)
+	}
+	if err := def.Validate(strings.Repeat("a", 129)); err == nil {
+		t.Fatal("expected default policy to reject password > 128 runes")
+	}
+	if err := def.Validate("passphraseéé"); err != nil {
+		t.Fatalf("expected 12 unicode runes to pass, got %v", err)
+	}
+
+	strict := PasswordPolicy{
+		MinLength:        12,
+		RequireUppercase: true,
+		RequireDigit:     true,
+		RequireSymbol:    true,
+	}
+	for _, tc := range []struct {
+		name    string
+		pw      string
+		wantErr bool
+	}{
+		{"missing upper", "abcdefghij1!", true},
+		{"missing digit", "Abcdefghijk!", true},
+		{"missing symbol", "Abcdefghij12", true},
+		{"too short even with complexity", "Abcdef123!@", true},
+		{"satisfies all", "Abcdefghij1!", false},
+	} {
+		err := strict.Validate(tc.pw)
+		if tc.wantErr && err == nil {
+			t.Errorf("%s: expected validation error for %q", tc.name, tc.pw)
+		}
+		if !tc.wantErr && err != nil {
+			t.Errorf("%s: unexpected error for %q: %v", tc.name, tc.pw, err)
+		}
+	}
+
+	invalid := PasswordPolicy{MinLength: 20, MaxLength: 10}
+	if err := invalid.Validate("longenoughpassword123"); err == nil {
+		t.Fatal("expected error when MinLength > MaxLength")
+	}
+}
