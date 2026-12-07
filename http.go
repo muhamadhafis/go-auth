@@ -7,22 +7,28 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 )
 
 const maxJSONBodyBytes = 64 << 10
 
 type userContextKey struct{}
 type sessionLoadedContextKey struct{}
+type csrfCheckedContextKey struct{}
 
+// ContextWithUser returns a copy of ctx carrying u, primarily for unit testing consumer handlers.
 func ContextWithUser(ctx context.Context, u *User) context.Context {
 	return context.WithValue(ctx, userContextKey{}, u)
 }
 
+// UserFromContext extracts the authenticated User attached by Middleware or ContextWithUser.
 func UserFromContext(ctx context.Context) (*User, bool) {
 	u, ok := ctx.Value(userContextKey{}).(*User)
 	return u, ok && u != nil
 }
 
+// Handler returns an http.Handler serving /register, /login, /logout, /me, /providers,
+// /google/login, and /google/callback with no-store headers, CSRF protection, and session loading.
 func (a *Auth) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /register", a.handleRegister)
@@ -42,19 +48,35 @@ func (a *Auth) Handler() http.Handler {
 		withSession.ServeHTTP(w, r)
 	})
 
-	return a.csrf.Handler(sessionGuard)
+	withCSRF := a.csrf.Handler(sessionGuard)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if checked, _ := r.Context().Value(csrfCheckedContextKey{}).(bool); checked {
+			sessionGuard.ServeHTTP(w, r)
+			return
+		}
+		withCSRF.ServeHTTP(w, r)
+	})
 }
 
+// Middleware enforces http.CrossOriginProtection, loads the server-side session, validates
+// session_version, and attaches the authenticated *User to the request context.
 func (a *Auth) Middleware(next http.Handler) http.Handler {
-	return a.session.LoadAndSave(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	withSession := a.session.LoadAndSave(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), sessionLoadedContextKey{}, true)
+		ctx = context.WithValue(ctx, csrfCheckedContextKey{}, true)
 		r = r.WithContext(ctx)
 
 		if userID := a.session.GetString(r.Context(), sessionKeyUserID); userID != "" {
-			user, err := a.GetUserByID(r.Context(), userID)
+			rec, err := a.repo.FindByID(r.Context(), userID)
 			switch {
 			case err == nil:
-				r = r.WithContext(ContextWithUser(r.Context(), user))
+				if a.session.GetInt(r.Context(), sessionKeyVersion) != rec.SessionVersion {
+					_ = a.session.Destroy(r.Context())
+				} else {
+					r = r.WithContext(ContextWithUser(r.Context(), rec.toUser()))
+				}
 			case errors.Is(err, ErrUserNotFound):
 				_ = a.session.Destroy(r.Context())
 			default:
@@ -65,8 +87,11 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	}))
+
+	return a.csrf.Handler(withSession)
 }
 
+// RequireAuth rejects requests without an authenticated user in context (401 Unauthorized).
 func (a *Auth) RequireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := UserFromContext(r.Context()); !ok {
@@ -75,6 +100,58 @@ func (a *Auth) RequireAuth(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// RequireRoles allows only authenticated users whose Role matches one of roles (403 Forbidden otherwise).
+func (a *Auth) RequireRoles(roles ...string) func(http.Handler) http.Handler {
+	allowed := make(map[string]struct{}, len(roles))
+	for _, r := range roles {
+		if norm, err := normalizeRole(r); err == nil {
+			allowed[norm] = struct{}{}
+		}
+	}
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			user, ok := UserFromContext(r.Context())
+			if !ok {
+				a.handleError(w, r, ErrUnauthenticated)
+				return
+			}
+			if _, ok := allowed[strings.ToLower(strings.TrimSpace(user.Role))]; !ok {
+				a.handleError(w, r, ErrForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// RequireMinRole allows authenticated users at or above minRole in WithRoleHierarchy (fails closed with 403).
+func (a *Auth) RequireMinRole(minRole string) func(http.Handler) http.Handler {
+	normMin := strings.ToLower(strings.TrimSpace(minRole))
+
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			user, ok := UserFromContext(r.Context())
+			if !ok {
+				a.handleError(w, r, ErrUnauthenticated)
+				return
+			}
+			if len(a.roleRanks) == 0 {
+				a.logger.Error("RequireMinRole called without WithRoleHierarchy configured", "min_role", minRole)
+				a.handleError(w, r, ErrForbidden)
+				return
+			}
+			minRank, okMin := a.roleRanks[normMin]
+			userRank, okUser := a.roleRanks[strings.ToLower(strings.TrimSpace(user.Role))]
+			if !okMin || !okUser || userRank < minRank {
+				a.handleError(w, r, ErrForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 func (a *Auth) handleRegister(w http.ResponseWriter, r *http.Request) {
@@ -158,7 +235,7 @@ func (a *Auth) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user, err := a.GetUserByID(r.Context(), userID)
+	rec, err := a.repo.FindByID(r.Context(), userID)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
 			_ = a.session.Destroy(r.Context())
@@ -168,8 +245,13 @@ func (a *Auth) handleMe(w http.ResponseWriter, r *http.Request) {
 		a.handleError(w, r, err)
 		return
 	}
+	if a.session.GetInt(r.Context(), sessionKeyVersion) != rec.SessionVersion {
+		_ = a.session.Destroy(r.Context())
+		a.handleError(w, r, ErrUnauthenticated)
+		return
+	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+	writeJSON(w, http.StatusOK, map[string]any{"user": rec.toUser()})
 }
 
 func (a *Auth) handleProviders(w http.ResponseWriter, r *http.Request) {
@@ -201,9 +283,9 @@ func defaultErrorHandler(w http.ResponseWriter, _ *http.Request, err error) {
 	case errors.Is(err, ErrUnauthenticated):
 		status = http.StatusUnauthorized
 		msg = ErrUnauthenticated.Error()
-	case errors.Is(err, ErrEmailNotVerified):
+	case errors.Is(err, ErrForbidden):
 		status = http.StatusForbidden
-		msg = ErrEmailNotVerified.Error()
+		msg = ErrForbidden.Error()
 	case errors.Is(err, ErrGoogleDisabled):
 		status = http.StatusNotFound
 		msg = ErrGoogleDisabled.Error()
@@ -216,6 +298,9 @@ func defaultErrorHandler(w http.ResponseWriter, _ *http.Request, err error) {
 	case errors.Is(err, ErrUsernameTaken):
 		status = http.StatusConflict
 		msg = ErrUsernameTaken.Error()
+	case errors.Is(err, ErrAccountLinkBlocked):
+		status = http.StatusConflict
+		msg = ErrAccountLinkBlocked.Error()
 	}
 
 	writeJSON(w, status, map[string]string{"error": msg})

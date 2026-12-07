@@ -1,4 +1,4 @@
-module auth-go
+module github.com/muhamadhafis/go-auth
 
 go 1.26.0
 

@@ -58,18 +58,25 @@ func (a *Auth) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	expectedState := a.session.PopString(r.Context(), sessionKeyOAuthState)
-	verifier := a.session.PopString(r.Context(), sessionKeyOAuthVerifier)
-	expRaw := a.session.PopString(r.Context(), sessionKeyOAuthExp)
-	exp, expErr := strconv.ParseInt(expRaw, 10, 64)
+	gotState := r.URL.Query().Get("state")
+	expectedState := a.session.GetString(r.Context(), sessionKeyOAuthState)
 
 	if oauthErr := r.URL.Query().Get("error"); oauthErr != "" {
+		if expectedState != "" && subtle.ConstantTimeCompare([]byte(gotState), []byte(expectedState)) == 1 {
+			a.session.PopString(r.Context(), sessionKeyOAuthState)
+			a.session.PopString(r.Context(), sessionKeyOAuthVerifier)
+			a.session.PopString(r.Context(), sessionKeyOAuthExp)
+		}
 		a.logger.Warn("google oauth returned error", "oauth_error", oauthErr)
 		http.Redirect(w, r, a.cfg.errorRedirect, http.StatusFound)
 		return
 	}
 
-	gotState := r.URL.Query().Get("state")
+	expectedState = a.session.PopString(r.Context(), sessionKeyOAuthState)
+	verifier := a.session.PopString(r.Context(), sessionKeyOAuthVerifier)
+	expRaw := a.session.PopString(r.Context(), sessionKeyOAuthExp)
+	exp, expErr := strconv.ParseInt(expRaw, 10, 64)
+
 	code := r.URL.Query().Get("code")
 	if expectedState == "" || verifier == "" || code == "" || expErr != nil || time.Now().Unix() > exp ||
 		subtle.ConstantTimeCompare([]byte(gotState), []byte(expectedState)) != 1 {
@@ -108,9 +115,13 @@ func (a *Auth) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rec, created, err := a.repo.FindOrCreateOAuthUser(r.Context(), ProviderGoogle, info.Sub, email)
+	rec, created, err := a.repo.FindOrCreateOAuthUser(r.Context(), ProviderGoogle, info.Sub, email, a.cfg.defaultRole)
 	if err != nil {
-		a.logger.Error("google oauth user persistence failed", "err", err)
+		if errors.Is(err, ErrAccountLinkBlocked) {
+			a.logger.Warn("google oauth blocked linking to unverified local account", "err", err)
+		} else {
+			a.logger.Error("google oauth user persistence failed", "err", err)
+		}
 		http.Redirect(w, r, a.cfg.errorRedirect, http.StatusFound)
 		return
 	}
@@ -133,7 +144,7 @@ func (a *Auth) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := a.LoginSession(r.Context(), user.ID); err != nil {
+	if err := a.loginSessionWithVersion(r.Context(), rec.ID, rec.SessionVersion); err != nil {
 		a.logger.Error("google oauth session creation failed", "user_id", user.ID, "err", err)
 		http.Redirect(w, r, a.cfg.errorRedirect, http.StatusFound)
 		return
