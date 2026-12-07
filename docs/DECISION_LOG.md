@@ -1,31 +1,36 @@
 # Decision Log (ADR)
 
-## ADR-001: Server-Side Cookie Session (`alexedwards/scs/v2`) vs JWT
+## ADR-001: Server-Side Cookie Sessions (`alexedwards/scs/v2`) vs JWT
 
-- **Keputusan:** Menggunakan `alexedwards/scs/v2` + `pgxstore` pada v1.
-- **Alasan:** Revocation instan di sisi server saat logout, tidak menyimpan token di `localStorage`, dan tidak membutuhkan mekanisme refresh token rotation.
+- **Decision:** Use `alexedwards/scs/v2` + `pgxstore` in v1.
+- **Rationale:** Instant server-side revocation on logout or password change, no tokens stored in browser `localStorage`, and no refresh-token rotation complexity.
 
-## ADR-002: Kontrak Koneksi `*pgxpool.Pool`
+## ADR-002: `*pgxpool.Pool` Connection Contract
 
-- **Keputusan:** Constructor menerima `*pgxpool.Pool` dari `github.com/jackc/pgx/v5/pgxpool`.
-- **Alasan:** Selaras dengan driver PostgreSQL paling umum di Go dan terhubung langsung ke `alexedwards/scs/pgxstore` tanpa lapisan adaptasi tambahan.
+- **Decision:** Constructors accept `*pgxpool.Pool` from `github.com/jackc/pgx/v5/pgxpool`.
+- **Rationale:** Matches Go's de facto PostgreSQL driver and integrates directly with `alexedwards/scs/pgxstore` without adapter wrappers.
 
-## ADR-003: Argon2id Parameter Default & Format PHC
+## ADR-003: Argon2id Default Parameters, PHC Format & Concurrency Guard
 
-- **Keputusan:** Default `memory = 19456` (19 MiB), `iterations = 2`, `parallelism = 1`, `saltLength = 16`, `keyLength = 32` dalam format PHC (`$argon2id$v=19$m=...,t=...,p=...$<salt>$<hash>`).
-- **Alasan:** Memenuhi standar minimum OWASP Argon2id dengan jejak memori ringan pada container kecil, dan parameter yang tersimpan di string PHC menjamin hash lama tetap valid ketika parameter dinaikkan melalui `WithArgon2Params`.
+- **Decision:** Default `memory = 19456` (19 MiB), `iterations = 2`, `parallelism = 1`, `saltLength = 16`, `keyLength = 32` stored in PHC format (`$argon2id$v=19$m=...,t=...,p=...$<salt>$<hash>`), guarded by a per-instance semaphore sized to `GOMAXPROCS` and a per-instance `dummyPasswordHash`.
+- **Rationale:** Meets OWASP minimum recommendations while keeping memory safe on small containers, prevents timing leaks when custom `WithArgon2Params` are configured, and preserves compatibility with existing hashes when parameters are upgraded.
 
-## ADR-004: Kolom `username` Nullable & Larangan Karakter `@`
+## ADR-004: Nullable `username` & Disallowing `@`
 
-- **Keputusan:** `username` boleh `NULL` (untuk akun Google-first dan registrasi email-only) dengan partial unique index `LOWER(username) WHERE username IS NOT NULL`, serta pola validasi `^[a-zA-Z0-9_.-]{3,32}$`.
-- **Alasan:** Mencegah tabrakan namespace antara `username` dan `email` pada satu input `identifier` saat login.
+- **Decision:** `username` is nullable (supporting Google-first and email-only signups) with a partial unique index `LOWER(username) WHERE username IS NOT NULL`, constrained to `^[a-zA-Z0-9_.-]{3,32}$`.
+- **Rationale:** Eliminates namespace collisions between `username` and `email` in the single login `identifier` field.
 
-## ADR-005: `SameSite=Lax` & `net/http.CrossOriginProtection`
+## ADR-005: `SameSite=Lax` & `net/http.CrossOriginProtection` in `Middleware`
 
-- **Keputusan:** Cookie sesi menggunakan `HttpOnly: true`, `SameSite: http.SameSiteLaxMode`, `Secure: true` (default) dan seluruh handler dibungkus `net/http.NewCrossOriginProtection()`.
-- **Alasan:** `SameSite=Strict` memutus pengiriman cookie saat redirect GET dari Google OAuth2 callback, sedangkan `CrossOriginProtection` bawaan Go 1.25 menolak request mutasi lintas-origin tanpa dependency tambahan.
+- **Decision:** Session cookies default to `HttpOnly: true`, `SameSite: http.SameSiteLaxMode`, `Secure: true`. `net/http.NewCrossOriginProtection()` runs inside `Middleware` (as well as standalone `Handler()` without double-checking), and `/auth/*` responses set `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+- **Rationale:** `SameSite=Strict` strips cookies on the top-level Google OAuth2 callback redirect, while placing `CrossOriginProtection` inside `Middleware` protects all consumer mutation routes under the same `WithTrustedOrigins` allowlist.
 
-## ADR-006: Account Linking Satu Arah untuk Google OAuth2
+## ADR-006: Pre-Account Takeover Protection for Google OAuth2
 
-- **Keputusan:** Akun Google yang memiliki `email_verified == true` ditautkan otomatis ke akun lokal dengan email yang sama. Sebaliknya, `POST /register` dengan email milik akun Google-only ditolak dengan `ErrEmailTaken`.
-- **Alasan:** Mencegah pengambilalihan akun Google-only oleh pihak lain melalui registrasi password dengan alamat email yang sama; pemilik akun menyetel password melalui `SetPassword` setelah login via Google.
+- **Decision:** Verified Google accounts (`email_verified == true`) only auto-link to an existing local account if `auth_users.email_verified = TRUE`; unverified local accounts reject auto-linking with `ErrAccountLinkBlocked`. Conversely, `POST /register` with an existing Google-only email fails with `ErrEmailTaken`.
+- **Rationale:** Blocks two-way account hijacking: attackers cannot pre-register a victim's unverified email to silently hijack a later Google login, nor hijack an existing Google-only account via local registration.
+
+## ADR-007: Role & Hierarchical Leveling (Single Column + Config Hierarchy)
+
+- **Decision:** Store a single `role TEXT NOT NULL DEFAULT 'user'` column on `auth_users` and express optional hierarchy order in code via `WithRoleHierarchy(...)` for `RequireMinRole` and `RequireRoles`.
+- **Rationale:** Role names and tier counts vary across applications (`staff < supervisor < manager < director < admin`, etc.). Keeping ordering in configuration avoids database rank drift whenever new tiers are inserted.

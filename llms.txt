@@ -1,0 +1,133 @@
+# go-auth
+
+> Embeddable, PostgreSQL-backed authentication and role-based access control (RBAC) library for Go (`github.com/muhamadhafis/go-auth`, `package auth`). Uses Argon2id (PHC + concurrency semaphore), server-side cookie sessions (`alexedwards/scs/v2` + `pgxstore`), `net/http.CrossOriginProtection`, configurable password policies, hierarchical RBAC, and optional Google OAuth2 + PKCE.
+
+Requirements: **Go 1.26+**, **PostgreSQL 13+** (`github.com/jackc/pgx/v5/pgxpool`).
+Install: `go get github.com/muhamadhafis/go-auth`
+
+## Exact Public API (`package auth`)
+
+### Constructors & Lifecycle
+- `auth.New(pool *pgxpool.Pool, opts ...auth.Option) (*auth.Auth, error)`
+- `auth.NewFromEnv(pool *pgxpool.Pool, opts ...auth.Option) (*auth.Auth, error)`
+- `(a *Auth) Migrate(ctx context.Context) error` — idempotent embedded DDL (`auth_users`, `auth_oauth_accounts`, `sessions`)
+- `(a *Auth) Close()` — stops `pgxstore` cleanup goroutine; always `defer a.Close()`
+- `(a *Auth) GoogleEnabled() bool`
+- `(a *Auth) SessionManager() *scs.SessionManager`
+- `auth.MigrationSQL() string` — raw idempotent DDL (no `public.` prefix)
+
+### HTTP Handlers & Middleware
+- `(a *Auth) Handler() http.Handler` — mounts `/register`, `/login`, `/logout`, `/me`, `/providers`, `/google/login`, `/google/callback` with `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, CSRF, and session guard
+- `(a *Auth) Middleware(next http.Handler) http.Handler` — enforces `http.CrossOriginProtection`, loads SCS session, verifies `session_version`, hydrates `*auth.User` into `r.Context()`
+- `(a *Auth) RequireAuth(next http.Handler) http.Handler` — `401` if unauthenticated
+- `(a *Auth) RequireRoles(roles ...string) func(http.Handler) http.Handler` — exact role match (`401` unauth, `403` forbidden)
+- `(a *Auth) RequireMinRole(minRole string) func(http.Handler) http.Handler` — hierarchical check via `WithRoleHierarchy` (fails closed with `403` if hierarchy not configured)
+- `auth.UserFromContext(ctx context.Context) (*auth.User, bool)`
+- `auth.ContextWithUser(ctx context.Context, u *auth.User) context.Context` — database-free unit test helper
+
+### Headless Service Methods
+- `(a *Auth) Register(ctx context.Context, in auth.RegisterInput) (*auth.User, error)`
+- `(a *Auth) Authenticate(ctx context.Context, identifier, password string) (*auth.User, error)`
+- `(a *Auth) GetUserByID(ctx context.Context, id string) (*auth.User, error)`
+- `(a *Auth) SetUsername(ctx context.Context, userID, username string) (*auth.User, error)`
+- `(a *Auth) SetRole(ctx context.Context, userID, role string) (*auth.User, error)`
+- `(a *Auth) SetPassword(ctx context.Context, userID, newPassword string) error` — increments `session_version`
+- `(a *Auth) ChangePassword(ctx context.Context, userID, currentPassword, newPassword string) error` — verifies current password, increments `session_version`
+- `(a *Auth) LoginSession(ctx context.Context, userID string) error` — calls `RenewToken` + `Clear` + binds `userID` and `session_version`
+- `(a *Auth) LogoutSession(ctx context.Context) error` — calls `Destroy` + fires `OnLogout`
+- `auth.HashPassword(password string, params auth.Argon2Params) (string, error)`
+- `auth.VerifyPassword(password, encodedHash string) (bool, error)`
+
+### Core Types & Defaults
+- `User{ID, Username *string, Email, EmailVerified bool, Role string, HasPassword bool, CreatedAt, UpdatedAt}`
+- `RegisterInput{Username, Email, Password string}` (JSON rejects unknown fields, including `role`)
+- `PasswordPolicy{MinLength, MaxLength int, RequireUppercase, RequireDigit, RequireSymbol bool}` — `DefaultPasswordPolicy()` = 12–128 chars, all complexity toggles `false`
+- `Argon2Params{Memory, Iterations uint32, Parallelism uint8, SaltLength, KeyLength uint32}` — `DefaultArgon2Params()` = 19456 KiB, t=2, p=1, salt=16, key=32
+- `GoogleConfig{ClientID, ClientSecret, RedirectURL string}`
+- `AuthEvent{User *User, Provider string, Profile *OAuthProfile}` (`ProviderPassword = "password"`, `ProviderGoogle = "google"`)
+- `OAuthProfile{Name, AvatarURL string}`
+- `ErrorHandlerFunc func(w http.ResponseWriter, r *http.Request, err error)`
+
+### All 19 Options (`auth.Option`)
+- `WithGoogle(cfg)` — enable Google OAuth2 + PKCE (default: disabled)
+- `WithSuccessRedirect(path)` — post-OAuth success redirect (default: `"/"`)
+- `WithErrorRedirect(path)` — post-OAuth failure redirect (default: `"/?auth_error=1"`)
+- `WithCookieSecure(bool)` — cookie `Secure` flag (default: `true`)
+- `WithCookieName(name)` — cookie name (default: `"auth_session"`)
+- `WithSessionLifetime(d)` — max session lifetime (default: `7*24h`)
+- `WithIdleTimeout(d)` — sliding idle timeout (default: `24h`)
+- `WithSessionStore(store)` — custom `scs.Store`, e.g. Redis (default: `pgxstore`)
+- `WithTrustedOrigins(origins...)` — allowed cross-origins for `CrossOriginProtection`
+- `WithArgon2Params(params)` — custom Argon2id cost (also applied to per-instance dummy hash)
+- `WithPasswordPolicy(policy)` — length + uppercase/digit/symbol policy
+- `WithPasswordValidator(fn)` — custom password validator (overrides `WithPasswordPolicy`)
+- `WithDefaultRole(role)` — default role on signup (default: `"user"`, or lowest tier in `WithRoleHierarchy`)
+- `WithRoleHierarchy(roles...)` — ordered lowest-to-highest roles for `RequireMinRole` and `SetRole`
+- `WithErrorHandler(fn)` — custom HTTP error responder
+- `WithLogger(logger)` — `*slog.Logger` (default: `slog.Default()`)
+- `WithOnRegister(fn)` — post-commit signup hook
+- `WithOnLogin(fn)` — post-session login hook
+- `WithOnLogout(fn)` — post-destroy logout hook
+
+### Sentinel Errors (match with `errors.Is`)
+- `ErrInvalidCredentials` (`401`), `ErrUnauthenticated` (`401`), `ErrForbidden` (`403`)
+- `ErrInvalidInput` (`400`), `ErrGoogleDisabled` (`404`), `ErrUserNotFound` (`404`)
+- `ErrEmailTaken` (`409`), `ErrUsernameTaken` (`409`), `ErrAccountLinkBlocked` (`409`)
+- `ErrEmailNotVerified` (Google OAuth logged + redirect), `ErrOAuthStateMismatch` (Google OAuth logged + redirect)
+
+### Environment Variables (`auth.NewFromEnv`)
+- `AUTH_COOKIE_SECURE` (`true`), `AUTH_TRUSTED_ORIGINS` (comma-separated)
+- `AUTH_PASSWORD_MIN_LENGTH` (`12`), `AUTH_PASSWORD_REQUIRE_UPPER` (`false`), `AUTH_PASSWORD_REQUIRE_DIGIT` (`false`), `AUTH_PASSWORD_REQUIRE_SYMBOL` (`false`)
+- `AUTH_GOOGLE_CLIENT_ID`, `AUTH_GOOGLE_CLIENT_SECRET`, `AUTH_GOOGLE_REDIRECT_URL` (all three required together)
+
+### HTTP Routes (`http.StripPrefix("/auth", a.Handler())`)
+- `POST /auth/register` (`{"email","password","username"?}` -> `201 {"user":...}`)
+- `POST /auth/login` (`{"identifier","password"}` -> `200 {"user":...}`)
+- `POST /auth/logout` (`{}` -> `200 {"ok":true}`)
+- `GET /auth/me` (`200 {"user":...}` or `401`)
+- `GET /auth/providers` (`200 {"password":true,"google":bool}`)
+- `GET /auth/google/login` (`302` to Google or `404`)
+- `GET /auth/google/callback` (`302` to `SuccessRedirect`/`ErrorRedirect` or `404`)
+
+## Integration Guardrails (ALWAYS / NEVER)
+
+- **ALWAYS** wrap the outer HTTP handler with `a.Middleware(mux)`. For **Gin** or **Echo**, wrap the entire `*gin.Engine` / `*echo.Echo` (`&http.Server{Handler: a.Middleware(r)}`) — **NEVER** call `a.Middleware` inside a per-route Gin wrapper that exits before `c.Next()`, or SCS will fail to write `Set-Cookie`.
+- **ALWAYS** call `defer a.Close()` and `a.Migrate(ctx)` on startup.
+- **ALWAYS** mount external server-to-server webhooks (Stripe, GitHub, etc.) **outside** `a.Middleware` so browser CSRF checks do not reject them.
+- **ALWAYS** call `a.LoginSession(r.Context(), user.ID)` after `ChangePassword` or `SetPassword` in an HTTP handler if the current browser should stay logged in (other devices are revoked automatically via `session_version`).
+- **ALWAYS** add HTTP rate limiting on `/auth/login` and `/auth/register` at your reverse proxy or edge middleware.
+- **NEVER** set `SameSite=Strict` when Google Login is enabled (breaks `/google/callback` state cookie).
+- **NEVER** accept `role` from public registration requests or expose self-service role switching (`DEMO_ALLOW_ROLE_SWITCH` is demo-only).
+- **NEVER** disable `CookieSecure` in production (`WithCookieSecure(false)` is for local HTTP dev only).
+
+## Minimal Copy-Paste Integration
+
+```go
+pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+// handle err; defer pool.Close()
+
+a, err := auth.NewFromEnv(
+	pool,
+	auth.WithRoleHierarchy("staff", "supervisor", "manager", "director", "admin"),
+)
+// handle err; defer a.Close()
+// if err := a.Migrate(ctx); err != nil { log.Fatal(err) }
+
+mux := http.NewServeMux()
+mux.Handle("/auth/", http.StripPrefix("/auth", a.Handler()))
+mux.Handle("GET /api/profile", a.RequireAuth(profileHandler))
+mux.Handle("GET /api/manager", a.RequireMinRole("manager")(managerHandler))
+mux.Handle("GET /api/audit", a.RequireRoles("supervisor", "director")(auditHandler))
+
+log.Fatal(http.ListenAndServe(":8080", a.Middleware(mux)))
+```
+
+## Documentation Links
+
+- [README](README.md): Full developer guide, framework recipes, and troubleshooting
+- [Portable Agent Skill](skills/go-auth/SKILL.md): Drop-in workflow for AI coding agents
+- [Contributor Agent Guide](AGENTS.md): Rules for modifying this repository
+- [Usage & Fine-Tuning](docs/USAGE.md): Detailed setup patterns
+- [API Contracts](docs/api/contracts/auth.md) & [API Standardization](docs/api/STANDARDIZATION.md)
+- [Database ERD](docs/database/ERD.md) & [State Management Map](docs/STATE_MANAGEMENT_MAP.md)
+- [Decision Log (ADR)](docs/DECISION_LOG.md) & [Known Issues](docs/KNOWN_ISSUES.md)

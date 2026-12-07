@@ -2,12 +2,12 @@
 
 ## Content Type & Body Limit
 
-- Seluruh endpoint JSON menerima dan mengembalikan `Content-Type: application/json; charset=utf-8`.
-- Ukuran payload body JSON dibatasi maksimum 64 KB melalui `http.MaxBytesReader`.
+- All JSON endpoints accept and return `Content-Type: application/json; charset=utf-8`.
+- Request JSON bodies are capped at 64 KiB via `http.MaxBytesReader`, disallow unknown fields, and accept only a single JSON object.
 
 ## Standard Error Format
 
-Format default (dapat ditimpa melalui `auth.WithErrorHandler`):
+Default error response format (overridable via `auth.WithErrorHandler`):
 
 ```json
 {
@@ -15,14 +15,15 @@ Format default (dapat ditimpa melalui `auth.WithErrorHandler`):
 }
 ```
 
-Pemetaan status HTTP default:
-- `400 Bad Request`: `ErrInvalidInput`, payload JSON tidak valid, atau payload melebihi batas.
+Default HTTP status mapping:
+- `400 Bad Request`: `ErrInvalidInput`, invalid JSON payload, unknown JSON fields, or body limit exceeded.
 - `401 Unauthorized`: `ErrInvalidCredentials`, `ErrUnauthenticated`.
-- `403 Forbidden`: `ErrEmailNotVerified`, pelanggaran `http.CrossOriginProtection`.
+- `403 Forbidden`: `ErrForbidden`, `http.CrossOriginProtection` denial.
 - `404 Not Found`: `ErrGoogleDisabled`, `ErrUserNotFound`.
-- `409 Conflict`: `ErrEmailTaken`, `ErrUsernameTaken`.
-- `500 Internal Server Error`: kegagalan internal database atau session store.
+- `409 Conflict`: `ErrEmailTaken`, `ErrUsernameTaken`, `ErrAccountLinkBlocked`.
+- `500 Internal Server Error`: internal database or session store failure.
 
-## CSRF Protection
+## CSRF Protection & Security Headers
 
-Seluruh request mutasi (`POST`, `PUT`, `PATCH`, `DELETE`) pada `Handler()` dilindungi `net/http.NewCrossOriginProtection()` yang memeriksa header `Sec-Fetch-Site` dan `Origin`.
+- All unsafe requests (`POST`, `PUT`, `PATCH`, `DELETE`) handled by `Middleware` or `Handler()` are guarded by `net/http.NewCrossOriginProtection()` (`Sec-Fetch-Site` and `Origin` verification).
+- All `Handler()` (`/auth/*`) responses include `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.

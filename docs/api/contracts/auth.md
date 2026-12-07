@@ -1,10 +1,10 @@
 # Auth API Contracts
 
-Seluruh path di bawah relatif terhadap mount prefix consumer (misalnya `/auth`).
+All paths below are relative to the consumer mount prefix (for example `/auth`).
 
 ## `POST /register`
 
-Membuat akun lokal baru dan langsung membuat sesi terautentikasi (`RenewToken`).
+Creates a new local account with the default role and immediately starts an authenticated session (`RenewToken` + `Clear`). Unknown fields (including `role`) are rejected with `400 Bad Request`.
 
 Request:
 
@@ -16,7 +16,7 @@ Request:
 }
 ```
 
-Field `username` bersifat opsional (boleh kosong atau dihilangkan).
+`username` is optional (may be empty or omitted). Default password policy requires 12–128 characters.
 
 Response `201 Created`:
 
@@ -26,6 +26,8 @@ Response `201 Created`:
     "id": "550e8400-e29b-41d4-a716-446655440000",
     "username": "alice",
     "email": "alice@example.com",
+    "email_verified": false,
+    "role": "user",
     "has_password": true,
     "created_at": "2026-12-07T10:00:00Z",
     "updated_at": "2026-12-07T10:00:00Z"
@@ -35,7 +37,7 @@ Response `201 Created`:
 
 ## `POST /login`
 
-Mengautentikasi user menggunakan `email` atau `username` (case-insensitive) dan `password`.
+Authenticates a user by case-insensitive `email` or `username` and `password`.
 
 Request:
 
@@ -46,11 +48,11 @@ Request:
 }
 ```
 
-Response `200 OK`: payload `{"user": {...}}` disertai Set-Cookie sesi baru.
+Response `200 OK`: `{"user": {...}}` with a freshly rotated session cookie.
 
 ## `POST /logout`
 
-Menghapus sesi aktif dari PostgreSQL (`Destroy`) dan memicu hook `OnLogout` jika sesi memiliki `user_id`.
+Destroys the active server-side session (`Destroy`) and triggers `OnLogout` if the session held a `user_id`.
 
 Response `200 OK`:
 
@@ -62,13 +64,13 @@ Response `200 OK`:
 
 ## `GET /me`
 
-Mengembalikan profil user dari sesi aktif, atau `401 Unauthorized` jika belum login.
+Returns the active authenticated user profile, or `401 Unauthorized` when unauthenticated or revoked.
 
-Response `200 OK`: payload `{"user": {...}}`.
+Response `200 OK`: `{"user": {...}}`.
 
 ## `GET /providers`
 
-Mengembalikan status provider autentikasi aktif untuk kebutuhan UI.
+Reports enabled authentication providers for UI discovery.
 
 Response `200 OK`:
 
@@ -81,10 +83,10 @@ Response `200 OK`:
 
 ## `GET /google/login`
 
-- Jika Google Login nonaktif: `404 Not Found`.
-- Jika aktif: menyimpan `state` dan PKCE `code_verifier` di sesi server lalu `302 Found` ke halaman otorisasi Google.
+- If Google Login is disabled: `404 Not Found`.
+- If enabled: stores `state`, PKCE `code_verifier`, and 10-minute expiration in the session, then redirects (`302 Found`) to Google's authorization endpoint.
 
 ## `GET /google/callback`
 
-- Jika Google Login nonaktif: `404 Not Found`.
-- Jika aktif: memvalidasi `state`, menukar `code` + PKCE verifier, memverifikasi `email_verified == true`, menautkan/membuat user, memanggil `RenewToken`, memicu `OnRegister` (jika baru) dan `OnLogin`, lalu `302 Found` ke `SuccessRedirect` (atau `ErrorRedirect` saat gagal).
+- If Google Login is disabled: `404 Not Found`.
+- If enabled: validates one-time `state` and expiration, exchanges `code` + PKCE verifier, enforces `email_verified == true`, blocks linking onto unverified local accounts, rotates and clears the session, fires `OnRegister` (on new signup) and `OnLogin`, then redirects (`302 Found`) to `SuccessRedirect` (or `ErrorRedirect` on failure).

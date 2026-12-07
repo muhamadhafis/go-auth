@@ -7,7 +7,10 @@ erDiagram
         uuid id PK
         text username "nullable, unique case-insensitive"
         text email "not null, unique case-insensitive"
+        boolean email_verified "not null, default false"
+        text role "not null, default 'user'"
         text password_hash "nullable, PHC Argon2id"
+        int session_version "not null, default 1"
         timestamptz created_at
         timestamptz updated_at
     }

@@ -1,22 +1,22 @@
-# Product Requirements Document — auth-go
+# Product Requirements Document — go-auth
 
 ## Objective
 
-Menyediakan embeddable Go authentication library berbasis PostgreSQL dengan konfigurasi minimal untuk pemakaian lintas project, mendukung autentikasi default `username`/`email` + `password` dan aktivasi opsional Google Login.
+Provide an embeddable, PostgreSQL-backed Go authentication and role-based access control library with minimal configuration for reuse across projects, supporting local `username`/`email` + `password` authentication by default and optional Google Login.
 
 ## Functional Requirements
 
-1. **Zero-Config Local Auth:** Registrasi dan login memakai `email` atau `username` (case-insensitive) dengan password hashing Argon2id (format PHC) dan server-side cookie session PostgreSQL (`alexedwards/scs/v2` + `pgxstore`).
-2. **Optional Google Login:** Nonaktif secara default; aktif melalui `auth.WithGoogle(...)` atau variabel lingkungan (`auth.NewFromEnv`). Menggunakan Authorization Code + PKCE (`S256`), validasi `state`, dan pemeriksaan `email_verified == true`.
-3. **Account Model:** Kolom `username` bersifat opsional (nullable) pada registrasi lokal maupun login pertama via Google; akun Google-first memiliki `HasPassword: false` dan dapat melengkapi `username`/`password` melalui headless API (`SetUsername`, `SetPassword`, `ChangePassword`).
-4. **Embeddable & Fine-Tunable:** Menyediakan `http.Handler`, `Middleware`, `RequireAuth`, `UserFromContext`, `ContextWithUser`, headless service methods, lifecycle hooks (`OnRegister`, `OnLogin`, `OnLogout`), `WithErrorHandler`, `WithLogger`, `WithArgon2Params`, `WithPasswordValidator`, `WithSessionStore`, `SessionManager`, dan `MigrationSQL`.
-5. **Testing UI:** Binary terpisah di `cmd/demo` menyajikan UI HTML tertanam untuk pengujian registrasi, login, logout, proteksi route, dan Google Login.
+1. **Zero-Config Local Auth:** Registration and login via case-insensitive `email` or `username` with Argon2id password hashing (PHC format + concurrency semaphore), configurable password policy (default 12–128 characters with optional uppercase, digit, and symbol toggles), and PostgreSQL server-side cookie sessions (`alexedwards/scs/v2` + `pgxstore`) with `session_version` revocation.
+2. **Optional Google Login:** Disabled by default; enabled via `auth.WithGoogle(...)` or environment variables (`auth.NewFromEnv`). Uses Authorization Code + PKCE (`S256`), constant-time `state` validation, `email_verified == true` verification, and Pre-Account Takeover protection (never auto-links onto unverified local accounts).
+3. **Account Model & Role Hierarchy (RBAC):** Optional (nullable) `username` on both local and Google-first accounts; Google-first users have `HasPassword: false` and `EmailVerified: true`. Every user carries a `role` column (default `"user"` or the lowest tier in `WithRoleHierarchy(...)`) with `RequireRoles`, `RequireMinRole`, and headless APIs (`SetRole`, `SetUsername`, `SetPassword`, `ChangePassword`).
+4. **Embeddable & Fine-Tunable:** Exposes `http.Handler`, `Middleware` (including `http.CrossOriginProtection` and `session_version` enforcement), `RequireAuth`, `RequireRoles`, `RequireMinRole`, `UserFromContext`, `ContextWithUser`, headless service methods, lifecycle hooks (`OnRegister`, `OnLogin`, `OnLogout`), `WithPasswordPolicy`, `WithPasswordValidator`, `WithDefaultRole`, `WithRoleHierarchy`, `WithErrorHandler`, `WithLogger`, `WithArgon2Params`, `WithSessionStore`, `SessionManager`, and `MigrationSQL`.
+5. **Testing UI:** Isolated binary in `cmd/demo` serving an embedded, zero-dependency HTML workbench for testing local auth, Google OAuth2, password policies, role hierarchy gates, and account management.
 
 ## Non-Goals (v1)
 
-- Verifikasi email berbasis SMTP.
-- Alur lupa/reset password.
+- SMTP-based email verification flows.
+- Self-service forgot/reset password flows.
 - MFA/TOTP.
-- RBAC/permissions dan multi-tenancy.
-- JWT access/refresh token.
-- Distributed rate limiting internal.
+- Multi-tenancy and fine-grained permission matrices.
+- JWT access/refresh tokens.
+- Built-in distributed HTTP rate limiting.

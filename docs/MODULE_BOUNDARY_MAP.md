@@ -1,15 +1,15 @@
 # Module Boundary Map
 
-## Root Package (`auth-go` / `package auth`)
+## Root Package (`github.com/muhamadhafis/go-auth` / `package auth`)
 
-- Bertanggung jawab atas seluruh logika autentikasi, hashing Argon2id, penyimpanan PostgreSQL, manajemen sesi SCS, Google OAuth2 + PKCE, dan `http.Handler` / middleware.
-- Tidak bergantung pada kode UI, template HTML, atau konfigurasi binary `cmd/demo`.
+- Owns all authentication logic, Argon2id hashing, password policies, PostgreSQL storage, SCS session management, Google OAuth2 + PKCE, RBAC middleware, and `http.Handler`.
+- Has zero dependencies on HTML templates, UI code, or `cmd/demo`.
 
 ## Demo Application (`cmd/demo`)
 
-- Binary mandiri untuk pengujian interaktif lokal.
-- Mengimpor root package `auth-go` persis seperti project konsumen eksternal dan menanamkan `cmd/demo/ui/index.html` melalui `embed.FS`.
+- Standalone binary for interactive local verification.
+- Imports the root `github.com/muhamadhafis/go-auth` package like any external consumer and embeds `cmd/demo/ui/index.html` via `//go:embed`.
 
 ## Integration Test Suite (`tests/`)
 
-- Menguji kontrak publik package `auth-go` secara black-box terhadap PostgreSQL riil menggunakan `DATABASE_URL`.
+- Black-box tests verifying the public package contract against a real PostgreSQL instance configured via `DATABASE_URL`.
