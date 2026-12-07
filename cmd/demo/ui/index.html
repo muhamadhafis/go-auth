@@ -3,195 +3,941 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>auth-go Testing Console</title>
+  <title>go-auth — Authentication &amp; RBAC Testing Console</title>
   <style>
     :root {
-      --bg: #0f172a;
-      --surface: #1e293b;
-      --border: #334155;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --primary: #38bdf8;
-      --danger: #f87171;
-      --success: #4ade80;
-      --radius: 10px;
+      color-scheme: light dark;
+      --bg: #f5f5f4;
+      --surface: #ffffff;
+      --surface-alt: #fafaf9;
+      --ink: #18181b;
+      --muted: #52525b;
+      --border: #d4d4d8;
+      --accent: #0f5bd8;
+      --accent-ink: #ffffff;
+      --ok: #15803d;
+      --ok-bg: #f0fdf4;
+      --err: #b91c1c;
+      --err-bg: #fef2f2;
+      --warn: #a16207;
+      --warn-bg: #fefce8;
+      --radius: 12px;
+      --radius-sm: 8px;
+      --font-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --shadow: 0 1px 2px rgba(24, 24, 27, 0.06);
     }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0c0d10;
+        --surface: #16181d;
+        --surface-alt: #111318;
+        --ink: #f4f4f5;
+        --muted: #a1a1aa;
+        --border: #2e323c;
+        --accent: #4f8ff7;
+        --accent-ink: #09111f;
+        --ok: #4ade80;
+        --ok-bg: #0b2416;
+        --err: #f87171;
+        --err-bg: #2b1215;
+        --warn: #facc15;
+        --warn-bg: #261f0a;
+        --shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+      }
+    }
+
+    @media (prefers-contrast: more) {
+      :root {
+        --border: #52525b;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --border: #71717a;
+        }
+      }
+    }
+
     * { box-sizing: border-box; }
+
     body {
       margin: 0;
-      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 1rem;
       line-height: 1.5;
-      padding: 24px 16px 48px;
+      background: var(--bg);
+      color: var(--ink);
+      padding: 24px 16px 56px;
+      -webkit-font-smoothing: antialiased;
     }
-    .wrap { max-width: 820px; margin: 0 auto; display: grid; gap: 16px; }
+
+    .container {
+      max-width: 880px;
+      margin: 0 auto;
+      display: grid;
+      gap: 18px;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 1.375rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+
+    .brand-tag {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+    }
+
+    .subtitle {
+      margin: 0;
+      font-size: 0.875rem;
+      color: var(--muted);
+    }
+
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 18px 20px;
+      padding: 20px;
+      box-shadow: var(--shadow);
     }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
-    h1 { margin: 0 0 4px; font-size: 1.35rem; }
-    h2 { margin: 0 0 12px; font-size: 1rem; color: var(--primary); }
-    p.muted { margin: 0; color: var(--muted); font-size: 0.9rem; }
-    label { display: block; font-size: 0.85rem; color: var(--muted); margin: 10px 0 4px; }
+
+    .auth-shell {
+      max-width: 520px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    h2 {
+      margin: 0 0 4px;
+      font-size: 1.0625rem;
+      font-weight: 650;
+      color: var(--ink);
+    }
+
+    h3 {
+      margin: 0 0 10px;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .muted {
+      color: var(--muted);
+      font-size: 0.875rem;
+      margin: 0;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .pill.ok {
+      color: var(--ok);
+      background: var(--ok-bg);
+      border-color: var(--ok);
+    }
+
+    .pill.err {
+      color: var(--err);
+      background: var(--err-bg);
+      border-color: var(--err);
+    }
+
+    .pill.warn {
+      color: var(--warn);
+      background: var(--warn-bg);
+      border-color: var(--warn);
+    }
+
+    .banner {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 0.9rem;
+    }
+
+    .banner.ok {
+      color: var(--ok);
+      background: var(--ok-bg);
+      border-color: var(--ok);
+    }
+
+    .banner.err {
+      color: var(--err);
+      background: var(--err-bg);
+      border-color: var(--err);
+    }
+
+    .banner.warn {
+      color: var(--warn);
+      background: var(--warn-bg);
+      border-color: var(--warn);
+    }
+
+    .banner-close {
+      background: transparent;
+      border: 1px solid currentColor;
+      color: inherit;
+      border-radius: 6px;
+      padding: 4px 10px;
+      min-height: 32px;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      padding: 4px;
+      border-radius: 10px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      margin-bottom: 18px;
+    }
+
+    .tab-btn {
+      min-height: 44px;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+
+    .tab-btn[aria-selected="true"] {
+      background: var(--surface);
+      color: var(--ink);
+      border-color: var(--border);
+      box-shadow: var(--shadow);
+    }
+
+    .field {
+      margin-bottom: 14px;
+    }
+
+    label {
+      display: block;
+      font-size: 0.875rem;
+      font-weight: 600;
+      color: var(--ink);
+      margin-bottom: 6px;
+    }
+
+    .hint {
+      display: block;
+      font-size: 0.8125rem;
+      color: var(--muted);
+      margin-top: 5px;
+    }
+
     input {
       width: 100%;
-      padding: 9px 11px;
-      border-radius: 7px;
+      min-height: 44px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
       border: 1px solid var(--border);
-      background: #0b1220;
-      color: var(--text);
+      background: var(--surface-alt);
+      color: var(--ink);
+      font-family: inherit;
       font-size: 0.95rem;
     }
-    button, a.btn {
-      display: inline-block;
-      margin-top: 12px;
-      padding: 9px 14px;
-      border-radius: 7px;
-      border: 1px solid transparent;
-      background: var(--primary);
-      color: #082f49;
+
+    input::placeholder {
+      color: var(--muted);
+      opacity: 0.85;
+    }
+
+    .pw-wrap {
+      display: flex;
+      gap: 8px;
+      align-items: stretch;
+    }
+
+    .pw-wrap input {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .pw-toggle {
+      min-height: 44px;
+      padding: 0 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      font-family: inherit;
+      font-size: 0.8125rem;
       font-weight: 600;
-      font-size: 0.9rem;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .policy-list {
+      list-style: none;
+      margin: 8px 0 0;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      display: grid;
+      gap: 5px;
+      font-size: 0.8125rem;
+    }
+
+    .policy-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--muted);
+    }
+
+    .policy-item.met {
+      color: var(--ok);
+      font-weight: 600;
+    }
+
+    button.btn, a.btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 44px;
+      padding: 10px 16px;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      font-family: inherit;
+      font-size: 0.9375rem;
+      font-weight: 600;
       cursor: pointer;
       text-decoration: none;
+      transition: opacity 120ms ease, border-color 120ms ease;
     }
-    button.secondary {
-      background: transparent;
+
+    button.btn.primary, a.btn.primary {
+      background: var(--accent);
+      color: var(--accent-ink);
+      width: 100%;
+    }
+
+    button.btn.secondary, a.btn.secondary {
+      background: var(--surface);
       border-color: var(--border);
-      color: var(--text);
+      color: var(--ink);
     }
-    button.danger {
-      background: transparent;
-      border-color: var(--danger);
-      color: var(--danger);
+
+    button.btn.danger {
+      background: var(--err-bg);
+      border-color: var(--err);
+      color: var(--err);
     }
-    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    .badge {
-      display: inline-block;
-      padding: 3px 9px;
-      border-radius: 999px;
-      font-size: 0.78rem;
-      font-weight: 600;
-      border: 1px solid var(--border);
+
+    button.btn:disabled {
+      opacity: 0.55;
+      cursor: wait;
     }
-    .badge.ok { color: var(--success); border-color: var(--success); }
-    .badge.off { color: var(--muted); }
-    .alert {
+
+    a.btn.google-btn {
+      width: 100%;
+      background: var(--surface);
+      border-color: var(--border);
+      color: var(--ink);
+    }
+
+    .divider {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin: 18px 0;
+      color: var(--muted);
+      font-size: 0.8125rem;
+    }
+
+    .divider::before, .divider::after {
+      content: "";
+      flex: 1;
+      height: 1px;
+      background: var(--border);
+    }
+
+    .profile-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .profile-id {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .avatar {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: var(--accent-ink);
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 1.05rem;
+      flex-shrink: 0;
+    }
+
+    .profile-meta {
+      min-width: 0;
+    }
+
+    .profile-email {
+      font-weight: 700;
+      font-size: 1rem;
+      word-break: break-word;
+    }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    .ladder-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+
+    .ladder {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+      gap: 10px;
+    }
+
+    .rung {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
+      min-height: 68px;
       padding: 10px 12px;
-      border-radius: 7px;
-      border: 1px solid var(--danger);
-      color: var(--danger);
-      font-size: 0.9rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--ink);
+      font-family: inherit;
+      text-align: left;
+    }
+
+    button.rung {
+      cursor: pointer;
+    }
+
+    button.rung:hover {
+      border-color: var(--accent);
+    }
+
+    .rung.inherited {
+      border-color: var(--ok);
+      background: var(--ok-bg);
+    }
+
+    .rung.current {
+      border: 2px solid var(--accent);
+      background: var(--surface);
+    }
+
+    .rung-top {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+
+    .rung.current .rung-top {
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    .rung-name {
+      font-family: var(--font-mono);
+      font-size: 0.9375rem;
+      font-weight: 700;
+      color: var(--ink);
+    }
+
+    .rung-note {
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+
+    .probe-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+
+    .probe-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+      min-height: 76px;
+      padding: 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--ink);
+      font-family: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .probe-btn:hover {
+      border-color: var(--accent);
+    }
+
+    .probe-top {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .probe-path {
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      font-weight: 700;
+    }
+
+    .probe-desc {
+      font-size: 0.8125rem;
+      color: var(--muted);
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 18px;
+    }
+
+    details.card {
+      padding: 0;
+    }
+
+    details.card summary {
+      list-style: none;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 16px 20px;
+      min-height: 52px;
+      cursor: pointer;
+      font-weight: 650;
+      color: var(--ink);
+    }
+
+    details.card summary::-webkit-details-marker {
       display: none;
     }
+
+    .details-body {
+      padding: 0 20px 20px;
+      border-top: 1px solid var(--border);
+      padding-top: 16px;
+    }
+
+    .inspector-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
     pre {
       margin: 0;
-      background: #0b1220;
+      padding: 14px;
+      border-radius: var(--radius-sm);
       border: 1px solid var(--border);
-      border-radius: 7px;
-      padding: 12px;
+      background: var(--surface-alt);
+      color: var(--ink);
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      line-height: 1.55;
       overflow-x: auto;
-      font-size: 0.84rem;
-      color: #cbd5e1;
     }
-    .hidden { display: none; }
+
+    .hidden {
+      display: none !important;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition: none !important;
+        animation: none !important;
+      }
+    }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <div class="card">
-      <h1>auth-go Testing Console</h1>
-      <p class="muted">UI minimal untuk verifikasi lokal Argon2id, SCS PostgreSQL session, dan Google OAuth2 toggle.</p>
-      <div id="oauth-alert" class="alert" style="margin-top: 12px;">
-        Google OAuth gagal atau dibatalkan. Periksa log server untuk detail error.
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="row" style="justify-content: space-between;">
-        <div>
-          <h2 style="margin-bottom: 4px;">Session Status</h2>
-          <div id="session-summary" class="muted">Memeriksa sesi...</div>
+  <main class="container">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-row">
+          <h1>go-auth</h1>
+          <span class="brand-tag">Testing Console</span>
         </div>
-        <span id="session-badge" class="badge off">Unauthenticated</span>
+        <p class="subtitle">Local workbench for Argon2id, PostgreSQL sessions, CSRF, Google OAuth2, and role-based access control.</p>
       </div>
-      <div class="row">
-        <button type="button" class="secondary" id="btn-me">GET /auth/me</button>
-        <button type="button" class="secondary" id="btn-protected">GET /api/protected</button>
-        <button type="button" class="danger hidden" id="btn-logout">Logout</button>
-      </div>
+      <span id="session-badge" class="pill" aria-live="polite">○ Checking session…</span>
+    </header>
+
+    <div id="feedback-banner" class="banner hidden" role="status" aria-live="polite">
+      <div id="feedback-text"></div>
+      <button type="button" id="feedback-close" class="banner-close" aria-label="Dismiss message">Dismiss</button>
     </div>
 
-    <div class="grid">
-      <div class="card">
-        <h2>Register (Local)</h2>
-        <form id="form-register">
-          <label for="reg-username">Username (opsional)</label>
-          <input id="reg-username" name="username" placeholder="alice" autocomplete="username" />
-          <label for="reg-email">Email</label>
-          <input id="reg-email" name="email" type="email" required placeholder="alice@example.com" autocomplete="email" />
-          <label for="reg-password">Password (min 8 karakter)</label>
-          <input id="reg-password" name="password" type="password" required minlength="8" autocomplete="new-password" />
-          <button type="submit">Register</button>
-        </form>
+    <section id="auth-view" class="card auth-shell hidden" aria-label="Authentication">
+      <div class="tabs" role="tablist" aria-label="Choose authentication mode">
+        <button type="button" id="tab-login" class="tab-btn" role="tab" aria-selected="true" aria-controls="panel-login">Sign In</button>
+        <button type="button" id="tab-register" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-register">Create Account</button>
       </div>
 
-      <div class="card">
-        <h2>Login (Username / Email)</h2>
-        <form id="form-login">
-          <label for="login-id">Username atau Email</label>
-          <input id="login-id" name="identifier" required placeholder="alice atau alice@example.com" autocomplete="username" />
-          <label for="login-password">Password</label>
-          <input id="login-password" name="password" type="password" required autocomplete="current-password" />
-          <button type="submit">Login</button>
-        </form>
-        <div id="google-box" style="margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border);">
-          <p class="muted" id="google-status">Memeriksa provider...</p>
-          <a id="btn-google" class="btn hidden" href="/auth/google/login">Continue with Google</a>
-        </div>
-      </div>
-    </div>
-
-    <div id="account-card" class="card hidden">
-      <h2>Account Maintenance (Headless API Demo)</h2>
-      <div class="grid">
-        <form id="form-username">
-          <label for="acc-username">Set / Ubah Username</label>
-          <input id="acc-username" name="username" required placeholder="new_username" />
-          <button type="submit" class="secondary">Simpan Username</button>
-        </form>
-        <form id="form-password">
-          <div id="current-pw-wrap">
-            <label for="acc-cur-pw">Current Password</label>
-            <input id="acc-cur-pw" name="current_password" type="password" />
+      <div id="panel-login" role="tabpanel" aria-labelledby="tab-login">
+        <form id="form-login" novalidate>
+          <div class="field">
+            <label for="login-id">Email or Username</label>
+            <input id="login-id" name="identifier" required placeholder="alice or alice@example.com" autocomplete="username" />
           </div>
-          <label for="acc-new-pw">New Password</label>
-          <input id="acc-new-pw" name="new_password" type="password" required minlength="8" />
-          <button type="submit" class="secondary" id="btn-save-pw">Simpan Password</button>
+          <div class="field">
+            <label for="login-password">Password</label>
+            <div class="pw-wrap">
+              <input id="login-password" name="password" type="password" required autocomplete="current-password" />
+              <button type="button" class="pw-toggle" data-target="login-password" aria-pressed="false" aria-label="Show password">Show</button>
+            </div>
+          </div>
+          <button type="submit" class="btn primary">Sign In</button>
         </form>
       </div>
+
+      <div id="panel-register" role="tabpanel" aria-labelledby="tab-register" class="hidden">
+        <form id="form-register" novalidate>
+          <div class="field">
+            <label for="reg-username">Username <span class="muted">(optional)</span></label>
+            <input id="reg-username" name="username" placeholder="alice_01" autocomplete="username" />
+            <span class="hint">3–32 characters: letters, numbers, dots, underscores, or hyphens.</span>
+          </div>
+          <div class="field">
+            <label for="reg-email">Email</label>
+            <input id="reg-email" name="email" type="email" required placeholder="alice@example.com" autocomplete="email" />
+          </div>
+          <div class="field">
+            <label for="reg-password">Password</label>
+            <div class="pw-wrap">
+              <input id="reg-password" name="password" type="password" required autocomplete="new-password" />
+              <button type="button" class="pw-toggle" data-target="reg-password" aria-pressed="false" aria-label="Show password">Show</button>
+            </div>
+            <ul id="reg-policy-list" class="policy-list" aria-label="Password requirements"></ul>
+          </div>
+          <button type="submit" class="btn primary">Create Account</button>
+        </form>
+      </div>
+
+      <div class="divider">or</div>
+
+      <div id="google-box">
+        <a id="btn-google" class="btn google-btn hidden" href="/auth/google/login">
+          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="currentColor" d="M21.35 11.1H12v2.98h5.37c-.23 1.48-1.74 4.35-5.37 4.35-3.23 0-5.87-2.68-5.87-5.98s2.64-5.98 5.87-5.98c1.84 0 3.07.79 3.78 1.47l2.58-2.49C16.71 3.91 14.57 3 12 3 6.97 3 2.9 7.08 2.9 12.1s4.07 9.1 9.1 9.1c5.25 0 8.73-3.69 8.73-8.89 0-.6-.06-1.05-.13-1.21Z"/>
+          </svg>
+          <span>Continue with Google</span>
+        </a>
+        <p id="google-disabled-note" class="muted">Checking Google Login status…</p>
+      </div>
+    </section>
+
+    <div id="authed-view" class="hidden" style="display: grid; gap: 18px;">
+      <section class="card" aria-label="Session Summary">
+        <div class="profile-head">
+          <div class="profile-id">
+            <div id="profile-avatar" class="avatar" aria-hidden="true">A</div>
+            <div class="profile-meta">
+              <div id="profile-email" class="profile-email">-</div>
+              <p id="profile-username" class="muted">-</p>
+            </div>
+          </div>
+          <button type="button" id="btn-logout" class="btn danger">Sign Out</button>
+        </div>
+        <div id="profile-chips" class="chips"></div>
+      </section>
+
+      <section class="card" aria-label="Role Hierarchy">
+        <div class="ladder-head">
+          <div>
+            <h2>Role Hierarchy (RBAC)</h2>
+            <p id="ladder-subtitle" class="muted">Authorization tiers ordered from lowest to highest.</p>
+          </div>
+          <span id="role-switch-badge" class="pill hidden">Local Demo Mode</span>
+        </div>
+        <div id="role-ladder" class="ladder"></div>
+      </section>
+
+      <section class="card" aria-label="Protected Endpoint Probes">
+        <h2>Test Protected Endpoints</h2>
+        <p class="muted">Trigger each endpoint below to verify live session and role authorization responses.</p>
+        <div class="probe-grid">
+          <button type="button" class="probe-btn" data-probe="GET" data-url="/auth/me">
+            <span class="probe-top">
+              <span class="probe-path">GET /auth/me</span>
+              <span class="pill probe-status" data-status-for="/auth/me">—</span>
+            </span>
+            <span class="probe-desc">Active session profile</span>
+          </button>
+          <button type="button" class="probe-btn" data-probe="GET" data-url="/api/protected">
+            <span class="probe-top">
+              <span class="probe-path">GET /api/protected</span>
+              <span class="pill probe-status" data-status-for="/api/protected">—</span>
+            </span>
+            <span class="probe-desc">RequireAuth (any role)</span>
+          </button>
+          <button type="button" class="probe-btn" data-probe="GET" data-url="/api/manager">
+            <span class="probe-top">
+              <span class="probe-path">GET /api/manager</span>
+              <span class="pill probe-status" data-status-for="/api/manager">—</span>
+            </span>
+            <span class="probe-desc">RequireMinRole("manager")</span>
+          </button>
+          <button type="button" class="probe-btn" data-probe="GET" data-url="/api/audit">
+            <span class="probe-top">
+              <span class="probe-path">GET /api/audit</span>
+              <span class="pill probe-status" data-status-for="/api/audit">—</span>
+            </span>
+            <span class="probe-desc">RequireRoles("supervisor", "director")</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="card" aria-label="Account Settings">
+        <h2>Account Settings</h2>
+        <p class="muted" style="margin-bottom: 16px;">Headless API example for updating username and password.</p>
+        <div class="two-col">
+          <form id="form-username" novalidate>
+            <h3>Username</h3>
+            <div class="field">
+              <label for="acc-username">New Username</label>
+              <input id="acc-username" name="username" required placeholder="new_username" autocomplete="username" />
+              <span class="hint">3–32 characters (letters, numbers, . _ -).</span>
+            </div>
+            <button type="submit" class="btn secondary">Save Username</button>
+          </form>
+
+          <form id="form-password" novalidate>
+            <h3 id="pw-form-heading">Change Password</h3>
+            <div id="current-pw-wrap" class="field">
+              <label for="acc-cur-pw">Current Password</label>
+              <div class="pw-wrap">
+                <input id="acc-cur-pw" name="current_password" type="password" autocomplete="current-password" />
+                <button type="button" class="pw-toggle" data-target="acc-cur-pw" aria-pressed="false" aria-label="Show current password">Show</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="acc-new-pw">New Password</label>
+              <div class="pw-wrap">
+                <input id="acc-new-pw" name="new_password" type="password" required autocomplete="new-password" />
+                <button type="button" class="pw-toggle" data-target="acc-new-pw" aria-pressed="false" aria-label="Show new password">Show</button>
+              </div>
+              <ul id="acc-policy-list" class="policy-list" aria-label="New password requirements"></ul>
+              <span class="hint">Updating your password immediately revokes active sessions on all other devices.</span>
+            </div>
+            <button type="submit" class="btn secondary" id="btn-save-pw">Save Password</button>
+          </form>
+        </div>
+      </section>
+
+      <details class="card">
+        <summary>
+          <span>Test Account Switch Without Signing Out</span>
+          <span class="muted">Verify session rotation &amp; state clearing</span>
+        </summary>
+        <div class="details-body">
+          <form id="form-relogin" novalidate style="max-width: 460px;">
+            <div class="field">
+              <label for="relogin-id">Email or Username</label>
+              <input id="relogin-id" name="identifier" required placeholder="other_user@example.com" autocomplete="username" />
+            </div>
+            <div class="field">
+              <label for="relogin-password">Password</label>
+              <div class="pw-wrap">
+                <input id="relogin-password" name="password" type="password" required autocomplete="current-password" />
+                <button type="button" class="pw-toggle" data-target="relogin-password" aria-pressed="false" aria-label="Show password">Show</button>
+              </div>
+            </div>
+            <button type="submit" class="btn secondary">Sign In to This Account</button>
+          </form>
+        </div>
+      </details>
     </div>
 
-    <div class="card">
-      <h2>Last Response</h2>
-      <pre id="output">{}</pre>
-    </div>
-  </div>
+    <details class="card" id="inspector-card" open>
+      <summary>
+        <span>HTTP Response Inspector</span>
+        <span id="inspector-status" class="pill mono">Idle</span>
+      </summary>
+      <div class="details-body">
+        <div class="inspector-bar">
+          <span id="inspector-endpoint" class="mono muted">—</span>
+          <button type="button" id="btn-copy-json" class="btn secondary" style="min-height: 36px; padding: 6px 12px; font-size: 0.8125rem;">Copy JSON</button>
+        </div>
+        <pre id="output">{}</pre>
+      </div>
+    </details>
+  </main>
 
   <script>
-    const out = document.getElementById("output");
-    const summary = document.getElementById("session-summary");
-    const badge = document.getElementById("session-badge");
-    const btnLogout = document.getElementById("btn-logout");
-    const accountCard = document.getElementById("account-card");
-    const currentPwWrap = document.getElementById("current-pw-wrap");
+    const state = {
+      user: null,
+      config: {
+        roles: ["staff", "supervisor", "manager", "director", "admin"],
+        role_switch_enabled: false,
+        password_policy: {
+          min_length: 12,
+          max_length: 128,
+          require_uppercase: false,
+          require_digit: false,
+          require_symbol: false,
+        },
+      },
+      lastOutput: "{}",
+    };
 
-    function showOutput(label, status, data) {
-      out.textContent = JSON.stringify({ request: label, status, body: data }, null, 2);
+    const el = {
+      sessionBadge: document.getElementById("session-badge"),
+      banner: document.getElementById("feedback-banner"),
+      bannerText: document.getElementById("feedback-text"),
+      bannerClose: document.getElementById("feedback-close"),
+      authView: document.getElementById("auth-view"),
+      authedView: document.getElementById("authed-view"),
+      tabLogin: document.getElementById("tab-login"),
+      tabRegister: document.getElementById("tab-register"),
+      panelLogin: document.getElementById("panel-login"),
+      panelRegister: document.getElementById("panel-register"),
+      regPassword: document.getElementById("reg-password"),
+      regPolicyList: document.getElementById("reg-policy-list"),
+      accNewPw: document.getElementById("acc-new-pw"),
+      accPolicyList: document.getElementById("acc-policy-list"),
+      curPwWrap: document.getElementById("current-pw-wrap"),
+      pwFormHeading: document.getElementById("pw-form-heading"),
+      btnGoogle: document.getElementById("btn-google"),
+      googleNote: document.getElementById("google-disabled-note"),
+      profileAvatar: document.getElementById("profile-avatar"),
+      profileEmail: document.getElementById("profile-email"),
+      profileUsername: document.getElementById("profile-username"),
+      profileChips: document.getElementById("profile-chips"),
+      roleLadder: document.getElementById("role-ladder"),
+      ladderSubtitle: document.getElementById("ladder-subtitle"),
+      roleSwitchBadge: document.getElementById("role-switch-badge"),
+      output: document.getElementById("output"),
+      inspectorStatus: document.getElementById("inspector-status"),
+      inspectorEndpoint: document.getElementById("inspector-endpoint"),
+    };
+
+    function showBanner(kind, message) {
+      el.banner.className = "banner " + kind;
+      el.bannerText.textContent = message;
+      el.banner.classList.remove("hidden");
+    }
+
+    function hideBanner() {
+      el.banner.classList.add("hidden");
+    }
+
+    function showInspector(method, url, status, data) {
+      const text = JSON.stringify({ request: method + " " + url, status, body: data }, null, 2);
+      state.lastOutput = text;
+      el.output.textContent = text;
+      el.inspectorEndpoint.textContent = method + " " + url;
+      el.inspectorStatus.textContent = "HTTP " + status;
+      el.inspectorStatus.className = "pill mono " + (status >= 200 && status < 300 ? "ok" : "err");
     }
 
     async function api(method, url, body) {
@@ -203,117 +949,380 @@
       const res = await fetch(url, opts);
       let data;
       try { data = await res.json(); } catch { data = await res.text(); }
-      showOutput(method + " " + url, res.status, data);
+      showInspector(method, url, res.status, data);
       return { res, data };
     }
 
+    function setBusy(form, busy, busyLabel) {
+      const btn = form.querySelector('button[type="submit"]');
+      if (!btn) return;
+      if (busy) {
+        btn.dataset.origText = btn.textContent;
+        btn.textContent = busyLabel || "Working…";
+        btn.disabled = true;
+      } else {
+        if (btn.dataset.origText) btn.textContent = btn.dataset.origText;
+        btn.disabled = false;
+      }
+    }
+
+    function selectTab(which) {
+      const isLogin = which === "login";
+      el.tabLogin.setAttribute("aria-selected", String(isLogin));
+      el.tabRegister.setAttribute("aria-selected", String(!isLogin));
+      el.panelLogin.classList.toggle("hidden", !isLogin);
+      el.panelRegister.classList.toggle("hidden", isLogin);
+    }
+
+    function policyChecks(pw) {
+      const p = state.config.password_policy;
+      const chars = Array.from(pw || "");
+      const items = [
+        {
+          label: "At least " + p.min_length + " characters (" + chars.length + "/" + p.min_length + ")",
+          met: chars.length >= p.min_length && chars.length <= p.max_length,
+        },
+      ];
+      if (p.require_uppercase) {
+        items.push({ label: "Contains an uppercase letter (A–Z)", met: /\p{Lu}/u.test(pw) });
+      }
+      if (p.require_digit) {
+        items.push({ label: "Contains a digit (0–9)", met: /\p{Nd}/u.test(pw) });
+      }
+      if (p.require_symbol) {
+        items.push({ label: "Contains a symbol (!@#…)", met: /[\p{P}\p{S}]/u.test(pw) });
+      }
+      return items;
+    }
+
+    function renderPolicyList(listEl, pw) {
+      listEl.replaceChildren();
+      for (const item of policyChecks(pw)) {
+        const li = document.createElement("li");
+        li.className = "policy-item" + (item.met ? " met" : "");
+        const mark = document.createElement("span");
+        mark.setAttribute("aria-hidden", "true");
+        mark.textContent = item.met ? "✓" : "○";
+        const txt = document.createElement("span");
+        txt.textContent = item.label;
+        li.append(mark, txt);
+        listEl.append(li);
+      }
+    }
+
+    function syncPolicyInputs() {
+      const min = String(state.config.password_policy.min_length);
+      el.regPassword.minLength = Number(min);
+      el.accNewPw.minLength = Number(min);
+      renderPolicyList(el.regPolicyList, el.regPassword.value);
+      renderPolicyList(el.accPolicyList, el.accNewPw.value);
+    }
+
+    function makeChip(text, kind) {
+      const span = document.createElement("span");
+      span.className = "pill" + (kind ? " " + kind : "");
+      span.textContent = text;
+      return span;
+    }
+
+    function renderLadder(user) {
+      const roles = state.config.roles || [];
+      const currentIdx = roles.indexOf(user.role);
+      const canSwitch = Boolean(state.config.role_switch_enabled);
+
+      el.roleSwitchBadge.className = "pill warn" + (canSwitch ? "" : " hidden");
+      el.roleSwitchBadge.textContent = "Demo Mode: Click Tier to Simulate";
+      el.ladderSubtitle.textContent = canSwitch
+        ? "Click any tier below to switch your demo account role, then probe /api/manager and /api/audit."
+        : "Set DEMO_ALLOW_ROLE_SWITCH=true in .env to simulate role switching directly from this UI.";
+
+      el.roleLadder.replaceChildren();
+      roles.forEach((role, idx) => {
+        const isCurrent = role === user.role;
+        const isInherited = currentIdx >= 0 && idx < currentIdx;
+        const node = document.createElement(canSwitch ? "button" : "div");
+        if (canSwitch) {
+          node.type = "button";
+          node.addEventListener("click", () => switchDemoRole(role));
+        }
+        node.className = "rung" + (isCurrent ? " current" : isInherited ? " inherited" : "");
+        if (isCurrent) node.setAttribute("aria-current", "step");
+
+        const top = document.createElement("span");
+        top.className = "rung-top";
+        const lv = document.createElement("span");
+        lv.textContent = "L" + (idx + 1);
+        const flag = document.createElement("span");
+        flag.textContent = isCurrent ? "● Active" : isInherited ? "✓ Included" : "○";
+        top.append(lv, flag);
+
+        const name = document.createElement("span");
+        name.className = "rung-name";
+        name.textContent = role;
+
+        const note = document.createElement("span");
+        note.className = "rung-note";
+        if (role === "manager") {
+          note.textContent = "Min for /api/manager";
+        } else if (role === "supervisor" || role === "director") {
+          note.textContent = "Allowed on /api/audit";
+        } else {
+          note.textContent = isCurrent ? "Current role" : "Tier " + (idx + 1);
+        }
+
+        node.append(top, name, note);
+        el.roleLadder.append(node);
+      });
+    }
+
+    function resetProbeBadges() {
+      document.querySelectorAll(".probe-status").forEach((node) => {
+        node.textContent = "—";
+        node.className = "pill probe-status";
+      });
+    }
+
     function renderUser(user) {
+      state.user = user;
       if (!user) {
-        badge.textContent = "Unauthenticated";
-        badge.className = "badge off";
-        summary.textContent = "Belum login.";
-        btnLogout.classList.add("hidden");
-        accountCard.classList.add("hidden");
+        el.sessionBadge.textContent = "○ Signed Out";
+        el.sessionBadge.className = "pill";
+        el.authView.classList.remove("hidden");
+        el.authedView.classList.add("hidden");
+        resetProbeBadges();
         return;
       }
-      badge.textContent = "Authenticated";
-      badge.className = "badge ok";
-      const uname = user.username ? "@" + user.username : "(username kosong)";
-      summary.textContent = user.email + " " + uname + " | has_password=" + user.has_password;
-      btnLogout.classList.remove("hidden");
-      accountCard.classList.remove("hidden");
-      if (user.has_password) {
-        currentPwWrap.classList.remove("hidden");
+
+      el.sessionBadge.textContent = "✓ " + user.role + " · Authenticated";
+      el.sessionBadge.className = "pill ok";
+      el.authView.classList.add("hidden");
+      el.authedView.classList.remove("hidden");
+
+      const displaySource = user.username || user.email || "U";
+      el.profileAvatar.textContent = displaySource.slice(0, 1).toUpperCase();
+      el.profileEmail.textContent = user.email;
+      el.profileUsername.textContent = user.username ? "@" + user.username : "No username set";
+
+      el.profileChips.replaceChildren(
+        makeChip("Role: " + user.role, "ok"),
+        makeChip(user.email_verified ? "✓ Email Verified" : "○ Local Email (Unverified)", user.email_verified ? "ok" : "warn"),
+        makeChip(user.has_password ? "✓ Password Enabled" : "○ Google Sign-In Only", ""),
+      );
+
+      el.curPwWrap.classList.toggle("hidden", !user.has_password);
+      el.pwFormHeading.textContent = user.has_password ? "Change Password" : "Set Local Password";
+      renderLadder(user);
+    }
+
+    async function switchDemoRole(role) {
+      if (!state.user || state.user.role === role) return;
+      const { res, data } = await api("POST", "/api/demo/role", { role });
+      if (res.ok && data.user) {
+        renderUser(data.user);
+        resetProbeBadges();
+        showBanner("ok", 'Demo account role switched to "' + data.user.role + '". Re-test the protected endpoints below.');
       } else {
-        currentPwWrap.classList.add("hidden");
+        showBanner("err", (data && data.error) || "Failed to switch demo role.");
       }
     }
 
-    async function refreshSession() {
+    async function refreshSession(silent) {
       const { res, data } = await api("GET", "/auth/me");
       renderUser(res.ok ? data.user : null);
-    }
-
-    async function loadProviders() {
-      const res = await fetch("/auth/providers", { credentials: "same-origin" });
-      if (!res.ok) return;
-      const data = await res.json();
-      const statusEl = document.getElementById("google-status");
-      const btnGoogle = document.getElementById("btn-google");
-      if (data.google) {
-        statusEl.textContent = "Google Login aktif.";
-        btnGoogle.classList.remove("hidden");
-      } else {
-        statusEl.textContent = "Google Login nonaktif (isi AUTH_GOOGLE_CLIENT_ID, AUTH_GOOGLE_CLIENT_SECRET, dan AUTH_GOOGLE_REDIRECT_URL untuk mengaktifkan).";
-        btnGoogle.classList.add("hidden");
+      if (!silent && !res.ok) {
+        showBanner("warn", "No active session (401). Sign in or create a new account.");
       }
     }
+
+    async function loadBootData() {
+      const [provRes, cfgRes] = await Promise.all([
+        fetch("/auth/providers", { credentials: "same-origin" }),
+        fetch("/api/demo/config", { credentials: "same-origin" }),
+      ]);
+
+      if (provRes.ok) {
+        const prov = await provRes.json();
+        if (prov.google) {
+          el.btnGoogle.classList.remove("hidden");
+          el.googleNote.classList.add("hidden");
+        } else {
+          el.btnGoogle.classList.add("hidden");
+          el.googleNote.classList.remove("hidden");
+          el.googleNote.textContent = "Google Login is disabled. Set AUTH_GOOGLE_CLIENT_ID, AUTH_GOOGLE_CLIENT_SECRET, and AUTH_GOOGLE_REDIRECT_URL in .env to enable it.";
+        }
+      }
+
+      if (cfgRes.ok) {
+        state.config = await cfgRes.json();
+        syncPolicyInputs();
+        if (state.user) renderLadder(state.user);
+      }
+    }
+
+    el.bannerClose.addEventListener("click", hideBanner);
+
+    [el.tabLogin, el.tabRegister].forEach((tab) => {
+      tab.addEventListener("click", () => selectTab(tab === el.tabLogin ? "login" : "register"));
+      tab.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          const next = tab === el.tabLogin ? "register" : "login";
+          selectTab(next);
+          (next === "login" ? el.tabLogin : el.tabRegister).focus();
+        }
+      });
+    });
+
+    document.querySelectorAll(".pw-toggle").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const input = document.getElementById(btn.dataset.target);
+        if (!input) return;
+        const showing = input.type === "text";
+        input.type = showing ? "password" : "text";
+        btn.setAttribute("aria-pressed", String(!showing));
+        btn.setAttribute("aria-label", showing ? "Show password" : "Hide password");
+        btn.textContent = showing ? "Show" : "Hide";
+      });
+    });
+
+    el.regPassword.addEventListener("input", () => renderPolicyList(el.regPolicyList, el.regPassword.value));
+    el.accNewPw.addEventListener("input", () => renderPolicyList(el.accPolicyList, el.accNewPw.value));
 
     document.getElementById("form-register").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const f = new FormData(e.target);
-      const { res, data } = await api("POST", "/auth/register", {
-        username: f.get("username"),
-        email: f.get("email"),
-        password: f.get("password"),
-      });
-      if (res.ok) {
-        e.target.reset();
-        renderUser(data.user);
+      const form = e.target;
+      const f = new FormData(form);
+      setBusy(form, true, "Creating account…");
+      try {
+        const { res, data } = await api("POST", "/auth/register", {
+          username: String(f.get("username") || ""),
+          email: String(f.get("email") || ""),
+          password: String(f.get("password") || ""),
+        });
+        if (res.ok && data.user) {
+          form.reset();
+          renderPolicyList(el.regPolicyList, "");
+          renderUser(data.user);
+          showBanner("ok", 'Account created with role "' + data.user.role + '" and signed in.');
+        } else {
+          showBanner("err", (data && data.error) || "Registration failed.");
+        }
+      } finally {
+        setBusy(form, false);
       }
     });
 
-    document.getElementById("form-login").addEventListener("submit", async (e) => {
+    async function handleLoginSubmit(e) {
       e.preventDefault();
-      const f = new FormData(e.target);
-      const { res, data } = await api("POST", "/auth/login", {
-        identifier: f.get("identifier"),
-        password: f.get("password"),
-      });
-      if (res.ok) {
-        e.target.reset();
-        renderUser(data.user);
+      const form = e.target;
+      const f = new FormData(form);
+      setBusy(form, true, "Signing in…");
+      try {
+        const { res, data } = await api("POST", "/auth/login", {
+          identifier: String(f.get("identifier") || ""),
+          password: String(f.get("password") || ""),
+        });
+        if (res.ok && data.user) {
+          form.reset();
+          renderUser(data.user);
+          resetProbeBadges();
+          showBanner("ok", "Signed in as " + data.user.email + " (" + data.user.role + ").");
+        } else {
+          showBanner("err", (data && data.error) || "Invalid email/username or password.");
+        }
+      } finally {
+        setBusy(form, false);
       }
-    });
+    }
+
+    document.getElementById("form-login").addEventListener("submit", handleLoginSubmit);
+    document.getElementById("form-relogin").addEventListener("submit", handleLoginSubmit);
 
     document.getElementById("form-username").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const f = new FormData(e.target);
-      const { res, data } = await api("POST", "/api/account/username", {
-        username: f.get("username"),
-      });
-      if (res.ok) {
-        e.target.reset();
-        renderUser(data.user);
+      const form = e.target;
+      const f = new FormData(form);
+      setBusy(form, true, "Saving…");
+      try {
+        const { res, data } = await api("POST", "/api/account/username", {
+          username: String(f.get("username") || ""),
+        });
+        if (res.ok && data.user) {
+          form.reset();
+          renderUser(data.user);
+          showBanner("ok", "Username updated to @" + data.user.username + ".");
+        } else {
+          showBanner("err", (data && data.error) || "Failed to update username.");
+        }
+      } finally {
+        setBusy(form, false);
       }
     });
 
     document.getElementById("form-password").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const f = new FormData(e.target);
-      const { res } = await api("POST", "/api/account/password", {
-        current_password: f.get("current_password") || "",
-        new_password: f.get("new_password"),
-      });
-      if (res.ok) {
-        e.target.reset();
-        await refreshSession();
+      const form = e.target;
+      const f = new FormData(form);
+      setBusy(form, true, "Updating…");
+      try {
+        const { res, data } = await api("POST", "/api/account/password", {
+          current_password: String(f.get("current_password") || ""),
+          new_password: String(f.get("new_password") || ""),
+        });
+        if (res.ok) {
+          form.reset();
+          renderPolicyList(el.accPolicyList, "");
+          await refreshSession(true);
+          showBanner("ok", "Password updated. This browser session was rotated and all other devices were signed out.");
+        } else {
+          showBanner("err", (data && data.error) || "Failed to update password.");
+        }
+      } finally {
+        setBusy(form, false);
       }
     });
 
-    document.getElementById("btn-me").addEventListener("click", refreshSession);
-    document.getElementById("btn-protected").addEventListener("click", () => api("GET", "/api/protected"));
-    btnLogout.addEventListener("click", async () => {
+    document.getElementById("btn-logout").addEventListener("click", async () => {
       const { res } = await api("POST", "/auth/logout");
-      if (res.ok) renderUser(null);
+      if (res.ok) {
+        renderUser(null);
+        selectTab("login");
+        showBanner("ok", "Signed out and server session destroyed.");
+      }
+    });
+
+    document.querySelectorAll(".probe-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const url = btn.dataset.url;
+        const { res, data } = await api(btn.dataset.probe, url);
+        const badge = document.querySelector('[data-status-for="' + url + '"]');
+        if (badge) {
+          badge.textContent = String(res.status);
+          badge.className = "pill mono probe-status " + (res.ok ? "ok" : "err");
+        }
+        if (res.ok) {
+          showBanner("ok", url + " → HTTP " + res.status + " (access granted).");
+        } else {
+          showBanner("err", url + " → HTTP " + res.status + ": " + ((data && data.error) || "access denied"));
+        }
+      });
+    });
+
+    document.getElementById("btn-copy-json").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(state.lastOutput);
+        showBanner("ok", "JSON response copied to clipboard.");
+      } catch {
+        showBanner("warn", "Could not copy automatically. Please copy from the Inspector box.");
+      }
     });
 
     if (new URLSearchParams(window.location.search).get("auth_error")) {
-      document.getElementById("oauth-alert").style.display = "block";
+      showBanner("err", "Google sign-in failed, was canceled, or matched an unverified local email. Check server logs for details.");
     }
 
-    loadProviders();
-    refreshSession();
+    syncPolicyInputs();
+    loadBootData();
+    refreshSession(true);
   </script>
 </body>
 </html>
